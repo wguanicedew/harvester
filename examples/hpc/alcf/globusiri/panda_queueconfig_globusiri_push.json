@@ -20,7 +20,6 @@
             "globusiri_site": "ALCF_CRUX",
             "globusiri_job": "crux_push_job.yaml",
             "submit_mode": "push",
-            "globusiri_validate": true,
             "x509UserProxy": "/cephfs/atlpan/harvester/proxy/x509up_u25606_prod",
             "pandaAuthOrigin": "atlas.pilot",
             "pandaTokenFilename": "panda_token",
@@ -35,6 +34,15 @@
             "logDir": "/data/atlpan/job_logs",
             "logBaseURL": "https://aipanda176.cern.ch/job_logs"
         },
+        "credmanagers": [
+            {
+                "module": "pandaharvester.harvestercredmanager.globusiri_cred_manager",
+                "name": "GlobusIriCredManager",
+                "globusiri_work_dir": "/opt/harvester/globusiri_work",
+                "globusiri_site": "ALCF_CRUX",
+                "min_lifetime": "6h"
+            }
+        ],
         "workerMaker": {
             "name": "SimpleWorkerMaker",
             "module": "pandaharvester.harvesterworkermaker.simple_worker_maker",

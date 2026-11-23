@@ -54,6 +54,7 @@ setup(
                 "templates/panda/panda_harvester-httpd.conf.rpmnew.template",
                 "templates/panda/panda_supervisord.cfg.rpmnew.template",
                 "templates/panda/panda_harvester-uwsgi.ini.rpmnew.template",
+                "templates/panda/globusiri_sites.yaml.rpmnew.template",
             ],
         ),
         # sysconfig

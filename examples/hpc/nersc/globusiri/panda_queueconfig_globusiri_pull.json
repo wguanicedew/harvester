@@ -17,7 +17,6 @@
             "globusiri_site": "NERSC_Perlmutter",
             "globusiri_job": "perlmutter_pull_job.yaml",
             "submit_mode": "pull",
-            "globusiri_validate": true,
             "x509UserProxy": "/cephfs/atlpan/harvester/proxy/x509up_u25606_prod",
             "pandaAuthOrigin": "atlas.pilot",
             "pandaTokenFilename": "panda_token",
@@ -34,6 +33,15 @@
             "logBaseURL": "https://aipanda176.cern.ch/job_logs",
             "noPilotsWhenNoActiveJobs": true
         },
+        "credmanagers": [
+            {
+                "module": "pandaharvester.harvestercredmanager.globusiri_cred_manager",
+                "name": "GlobusIriCredManager",
+                "globusiri_work_dir": "/opt/harvester/globusiri_work",
+                "globusiri_site": "NERSC_Perlmutter",
+                "min_lifetime": "6h"
+            }
+        ],
         "workerMaker": {
             "name": "SimpleWorkerMaker",
             "module": "pandaharvester.harvesterworkermaker.simple_worker_maker"

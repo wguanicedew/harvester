@@ -28,12 +28,14 @@ class GlobusIriMonitor(PluginBase):
     it checks the current step of each run (Globus transfer, IRI job) and starts the next one
     (upload, submit, stdout/stderr download, e2e stage-out, cleanup). A worker is finished only
     when its whole workflow is done. The downloaded stdout/stderr and the run's GlobusIRI log
-    are copied to the local log paths recorded by the submitter (served under logBaseURL).
+    are written by GlobusIRI into the worker's directory set by the submitter (its log directory,
+    served under logBaseURL); the monitor makes them readable (GlobusIRI creates the run log 0600).
     In push mode, each job's downloaded <PandaID>_report.tar.gz is extracted into the job's
     access point, so the messenger finds the pilot's worker_attributes.json, jobReport.json and
     event_status.dump.json (whose output paths are on the HPC, for GlobusIriStager).
 
     Queue config parameters: globusiri_work_dir, globusiri_config (as for the submitter).
+    The monitor never validates tokens (GlobusIriCredManager does).
     """
 
     def __init__(self, **kwarg):
@@ -43,39 +45,61 @@ class GlobusIriMonitor(PluginBase):
         gu.import_globusiri()
         self.g = gu.get_globusiri(self.globusiri_work_dir, self.globusiri_config)
 
-    def _copy_logs(self, workspec, run_id, state, logger):
+    def _download_dirs(self, workspec, run_id):
+        """Where the run's downloads may be: the worker's directory (staging.https_stageout.local_dir
+        set by the submitter), then the run directory (runs submitted without it, or a GlobusIRI
+        version that does not know local_dir)."""
+        dirs = []
+        local_dir = (workspec.workAttributes or {}).get(gu.LOCAL_DOWNLOAD_DIR_ATTR)
+        if local_dir:
+            dirs.append(local_dir)
+        dirs.append(str(self.g.config.paths.run_dir(run_id)))
+        return dirs
+
+    def _check_logs(self, workspec, run_id, state, logger):
+        """GlobusIRI writes the run log and downloads stdout/stderr into the worker's directory
+        directly; make them readable for the web server, or copy them there if they went to the
+        run directory."""
         attrs = workspec.workAttributes or {}
-        run_dir = self.g.config.paths.run_dir(run_id)
-        gu.copy_file(str(run_dir / "globusiri.log"), attrs.get(gu.LOCAL_RUNLOG_ATTR), logger)
+        runlog = attrs.get(gu.LOCAL_RUNLOG_ATTR)
+        if runlog and os.path.isfile(runlog):
+            gu.make_readable(runlog)
+        elif runlog:
+            gu.copy_file(str(self.g.config.paths.run_dir(run_id) / "globusiri.log"), runlog, logger)
         if workspec.status not in _TERMINAL_STATUSES:
             return
-        # the https_stageout step downloads stdout/stderr into the run directory
+        # the https_stageout step downloads stdout/stderr, named after the remote files
         sub = ((state.get("steps") or {}).get("upload") or {}).get("submission") or {}
         for remote_key, attr in (("stdout_path", gu.LOCAL_STDOUT_ATTR), ("stderr_path", gu.LOCAL_STDERR_ATTR)):
             remote, local = sub.get(remote_key), attrs.get(attr)
-            if not remote or not local or os.path.exists(local):
+            if not remote or not local:
                 continue
-            src = run_dir / os.path.basename(remote)
-            if gu.copy_file(str(src), local, logger):
-                logger.debug(f"copied {src} to {local}")
+            if os.path.exists(local):
+                gu.make_readable(local)
+                continue
+            for d in self._download_dirs(workspec, run_id):
+                src = os.path.join(d, os.path.basename(remote))
+                if src != local and gu.copy_file(src, local, logger):
+                    logger.debug(f"copied {src} to {local}")
+                    break
 
     def _extract_push_reports(self, workspec, run_id, logger):
         """Push mode: put each job's pilot files (worker_attributes.json, jobReport.json,
         event_status.dump.json) into its access point, where the messenger reads them after
         this check. Returns the PandaIDs whose report is missing."""
         push_jobs = (workspec.workAttributes or {}).get(gu.PUSH_JOBS_ATTR) or {}
-        run_dir = self.g.config.paths.run_dir(run_id)
+        download_dirs = self._download_dirs(workspec, run_id)
         missing = []
         for pid, job_ap in push_jobs.items():
             marker = os.path.join(job_ap, gu.PUSH_REPORT_EXTRACTED)
             if os.path.exists(marker):
                 continue
-            tar_path = run_dir / f"{pid}{gu.PUSH_REPORT_SUFFIX}"
-            if not tar_path.is_file():
+            tar_path = next((p for p in (os.path.join(d, f"{pid}{gu.PUSH_REPORT_SUFFIX}") for d in download_dirs) if os.path.isfile(p)), None)
+            if tar_path is None:
                 missing.append(pid)
                 continue
             try:
-                names = gu.extract_report(str(tar_path), job_ap, logger)
+                names = gu.extract_report(tar_path, job_ap, logger)
                 with open(marker, "w") as f:
                     f.write(" ".join(names) + "\n")
                 logger.debug(f"extracted {names} from {tar_path} into {job_ap}")
@@ -148,7 +172,7 @@ class GlobusIriMonitor(PluginBase):
 
             # copy the logs with the status the worker is about to get
             workSpec.status = newStatus
-            self._copy_logs(workSpec, run_id, r, tmpLog)
+            self._check_logs(workSpec, run_id, r, tmpLog)
             if newStatus in _TERMINAL_STATUSES and (workSpec.workAttributes or {}).get(gu.PUSH_JOBS_ATTR):
                 missing = self._extract_push_reports(workSpec, run_id, tmpLog)
                 if missing:

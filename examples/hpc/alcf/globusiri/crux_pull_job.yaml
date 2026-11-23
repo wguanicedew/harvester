@@ -10,6 +10,8 @@
 #                  prodSourceLabel, pilotType, mapType, accessPoint, logDir, submitMode=PULL
 #   resources:     n_node, n_core_per_node, n_process_per_node, duration, queue, project,
 #                  constraint (nNode, nCorePerNode, ... in the queue config)
+#   log, staging.https_stageout.local_dir: the worker's log directory (logDir), where
+#                  GlobusIRI writes the run log and downloads stdout/stderr
 
 site: ALCF_CRUX
 name: harvester-pull

@@ -22,8 +22,9 @@ class GlobusIriPreparator(PluginBase):
     Queue config parameters:
       globusiri_site         site in sites.yaml (required)
       globusiri_work_dir     GlobusIRI WORK_DIR (default: $GLOBUSIRI_WORK_DIR)
-      globusiri_config       sites.yaml path (default: <WORK_DIR>/config/sites.yaml)
-      globusiri_validate     validate the e2e token before each transfer (default: true)
+      globusiri_config       sites.yaml path (default: as for the submitter)
+      globusiri_validate     validate the e2e token in each transfer run (default: false;
+                             GlobusIriCredManager validates and refreshes it periodically)
       globusiri_max_attempts transient failures allowed per step (default: GlobusIRI's)
       globusiri_run_id_prefix  run_id = <prefix><harvester_id>-<PandaID>-in-<random> (default: "harvester-")
       src_endpoint           storage endpoint label in e2e.endpoints (default: the site's)
@@ -38,7 +39,7 @@ class GlobusIriPreparator(PluginBase):
             raise ValueError("globusiri_site must be specified in globusiri_preparator configuration")
         self.globusiri_work_dir = kwarg.get("globusiri_work_dir")
         self.globusiri_config = kwarg.get("globusiri_config")
-        self.globusiri_validate = kwarg.get("globusiri_validate", True)
+        self.globusiri_validate = kwarg.get("globusiri_validate", False)
         self.globusiri_max_attempts = kwarg.get("globusiri_max_attempts")
         self.globusiri_run_id_prefix = kwarg.get("globusiri_run_id_prefix")
         self.src_endpoint = kwarg.get("src_endpoint")

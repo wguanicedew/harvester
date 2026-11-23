@@ -18,6 +18,12 @@ import threading
 import uuid
 
 from pandaharvester.harvesterconfig import harvester_config
+from pandaharvester.harvestercore import core_utils
+
+_logger = core_utils.setup_logger("globusiri_utils")
+
+# sites.yaml of the harvester integration, in harvester's config directory
+SITES_CONFIG_NAME = "globusiri_sites.yaml"
 
 # workAttributes keys
 RUN_ID_ATTR = "globusiri_run_id"
@@ -26,6 +32,8 @@ IRI_JOB_ID_ATTR = "globusiri_iri_job_id"
 LOCAL_STDOUT_ATTR = "local_log_stdout"
 LOCAL_STDERR_ATTR = "local_log_stderr"
 LOCAL_RUNLOG_ATTR = "local_log_globusiri"
+# where GlobusIRI downloads the run's stdout/stderr and other files (the worker's log dir)
+LOCAL_DOWNLOAD_DIR_ATTR = "globusiri_download_dir"
 # push mode: {PandaID: local access point of the job}
 PUSH_JOBS_ATTR = "globusiri_push_jobs"
 
@@ -49,20 +57,89 @@ def import_globusiri():
     return globusiri, errors
 
 
+def harvester_config_dir():
+    """Harvester's configuration directory: $PANDA_HOME/etc/panda, else /etc/panda."""
+    if "PANDA_HOME" in os.environ:
+        return os.path.join(os.environ["PANDA_HOME"], "etc/panda")
+    return "/etc/panda"
+
+
+def default_config_path(config=None):
+    """sites.yaml of the harvester integration: config if given, else $GLOBUSIRI_CONFIG, else
+    <harvester config dir>/globusiri_sites.yaml if it exists, else None (GlobusIRI's own
+    default, <WORK_DIR>/config/sites.yaml)."""
+    if config:
+        return config
+    if os.environ.get("GLOBUSIRI_CONFIG"):
+        return os.environ["GLOBUSIRI_CONFIG"]
+    path = os.path.join(harvester_config_dir(), SITES_CONFIG_NAME)
+    return path if os.path.isfile(path) else None
+
+
+def harvester_db_url():
+    """SQLAlchemy URL of the harvester MariaDB/MySQL database, or None if harvester uses SQLite."""
+    db = getattr(harvester_config, "db", None)
+    if db is None or getattr(db, "engine", None) != "mariadb":
+        return None
+    from sqlalchemy.engine import URL
+
+    driver = "mysql+mysqldb" if getattr(db, "useMySQLdb", False) is True else "mysql+mysqlconnector"
+    url = URL.create(
+        driver,
+        username=db.user,
+        password=db.password,
+        host=getattr(db, "host", "127.0.0.1"),
+        port=int(getattr(db, "port", 3306)),
+        database=db.schema,
+    )
+    # str(url) would mask the password
+    return url.render_as_string(hide_password=False)
+
+
+def _load_config(work_dir, config_path):
+    """Load sites.yaml; put the run index in the harvester database unless $GLOBUSIRI_DATABASE_URL
+    or database.url in sites.yaml chooses one."""
+    from globusiri.config import load_config
+    from globusiri.orm import ENV_URL, DatabaseConfig
+    from globusiri.paths import Paths
+
+    paths = Paths(work_dir) if work_dir else Paths()
+    cfg = load_config(config_path, paths=paths)
+    db_raw = cfg.raw.get("database") or {}
+    if not os.environ.get(ENV_URL) and not db_raw.get("url"):
+        url = harvester_db_url()
+        if url:
+            cfg.database = DatabaseConfig({**db_raw, "url": url}, paths.runs_dir)
+    _logger.debug(f"GlobusIRI config {cfg.path}, WORK_DIR {paths.root}, run index {cfg.database}")
+    return cfg
+
+
 def get_globusiri(work_dir=None, config=None):
     """A GlobusIRI instance per (work_dir, config), shared by the plugins of this process.
 
     work_dir: GlobusIRI WORK_DIR (default: $GLOBUSIRI_WORK_DIR, else the per-user data dir).
-    config:   path to sites.yaml (default: $GLOBUSIRI_CONFIG, else <WORK_DIR>/config/sites.yaml).
+    config:   path to sites.yaml (default: see default_config_path).
+    The run index is the harvester database when harvester uses MariaDB (see _load_config).
     """
     globusiri, _ = import_globusiri()
-    key = (work_dir, config)
+    config_path = default_config_path(config)
+    key = (work_dir, config_path)
     with _lock:
         g = _instances.get(key)
         if g is None:
-            g = globusiri.GlobusIRI(config, work_dir=work_dir)
+            g = globusiri.GlobusIRI(_load_config(work_dir, config_path), work_dir=work_dir)
             _instances[key] = g
         return g
+
+
+def make_readable(path):
+    """chmod 644 path if it exists (GlobusIRI creates run logs 0600; the web server serving logDir
+    must read them)."""
+    try:
+        if path and os.path.isfile(path):
+            os.chmod(path, 0o644)
+    except OSError:
+        pass
 
 
 def make_run_id(workspec, prefix=None):

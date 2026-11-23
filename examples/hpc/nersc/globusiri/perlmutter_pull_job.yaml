@@ -10,6 +10,8 @@
 #                  prodSourceLabel, pilotType, mapType, accessPoint, logDir, submitMode=PULL
 #   resources:     n_node, n_core_per_node, n_process_per_node, duration, queue, project,
 #                  constraint (nNode, nCorePerNode, ... in the queue config)
+#   log, staging.https_stageout.local_dir: the worker's log directory (logDir), where
+#                  GlobusIRI writes the run log and downloads stdout/stderr
 
 site: NERSC_Perlmutter
 name: harvester-pull
@@ -17,7 +19,7 @@ template_file: perlmutter_pull_template.sh
 
 template_vars:
   # site pilot wrapper; each rank copies it into <run dir>/rank_<N>/ and runs it there
-  pilotWrapper: /global/cfs/cdirs/m2616/harvester_workdir/pilot_env/wrapper-wrapper-3.sh
+  pilotWrapper: /global/cfs/cdirs/m2616/harvester_workdir/pilot_env/nersc_wrapper-wrapper-3.sh
 
 resources:
   project: m2616

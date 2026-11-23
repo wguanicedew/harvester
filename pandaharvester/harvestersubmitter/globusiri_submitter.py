@@ -22,6 +22,10 @@ class GlobusIriSubmitter(PluginBase):
     * template_vars: the harvester placeholders (harvesterID, workerID, pandaQueueName, gtag, ...);
     * resources: nNode, nCorePerNode, nProcessPerNode, duration, remoteQueueName, project,
       constraint when set in the queue config, plus any ``resources`` dict;
+    * log and staging.https_stageout.local_dir: GlobusIRI writes the run log and downloads
+      stdout/stderr (and, in push mode, the pilot reports) into the worker's log directory
+      (<logDir>/<yy-mm-dd_HH>/<workerID>, served under logBaseURL), or into the access point
+      without logDir;
     * any ``globusiri_set`` (["key=value", ...]) and ``globusiri_overrides`` (nested dict).
 
     Two modes (``submit_mode``; default: push if the worker has jobs, else pull):
@@ -44,8 +48,10 @@ class GlobusIriSubmitter(PluginBase):
       globusiri_job          job file name/path (required; looked up in <WORK_DIR>/jobs/)
       globusiri_site         site in sites.yaml (default: the job file's site)
       globusiri_work_dir     GlobusIRI WORK_DIR (default: $GLOBUSIRI_WORK_DIR)
-      globusiri_config       sites.yaml path (default: <WORK_DIR>/config/sites.yaml)
-      globusiri_validate     validate tokens before each submission (default: true)
+      globusiri_config       sites.yaml path (default: $GLOBUSIRI_CONFIG, else
+                             <harvester config dir>/globusiri_sites.yaml, else <WORK_DIR>/config/sites.yaml)
+      globusiri_validate     validate tokens in each run (default: false; GlobusIriCredManager
+                             validates and refreshes them periodically)
       globusiri_max_attempts transient failures allowed per step (default: GlobusIRI's)
       globusiri_run_id_prefix  run_id = <prefix><harvester_id>-<workerID> (default: "harvester-")
     """
@@ -62,7 +68,7 @@ class GlobusIriSubmitter(PluginBase):
         self.globusiri_site = kwarg.get("globusiri_site")
         self.globusiri_work_dir = kwarg.get("globusiri_work_dir")
         self.globusiri_config = kwarg.get("globusiri_config")
-        self.globusiri_validate = kwarg.get("globusiri_validate", True)
+        self.globusiri_validate = kwarg.get("globusiri_validate", False)
         self.globusiri_max_attempts = kwarg.get("globusiri_max_attempts")
         self.globusiri_run_id_prefix = kwarg.get("globusiri_run_id_prefix")
         globusiri_set = kwarg.get("globusiri_set") or []
@@ -209,20 +215,24 @@ class GlobusIriSubmitter(PluginBase):
             tmpLog = self.make_logger(baseLogger, f"workerID={workSpec.workerID}", method_name="submit_workers")
             run_id = gu.make_run_id(workSpec, self.globusiri_run_id_prefix)
 
-            # local log directory, served under logBaseURL; the monitor copies the logs here
-            local_log_dir = None
+            # the worker's directory for GlobusIRI's run log and downloads: its log directory,
+            # served under logBaseURL, or else its access point
+            worker_dir = None
             gtag = "unknown"
+            log_sub_dir = ""
             if self.logDir:
                 log_sub_dir = os.path.join(self.logDir, core_utils.naive_utcnow().strftime("%y-%m-%d_%H"))
-                local_log_dir = os.path.join(log_sub_dir, str(workSpec.workerID))
-                os.makedirs(local_log_dir, exist_ok=True)
-                os.chmod(local_log_dir, 0o755)
-            else:
-                log_sub_dir = ""
-            local_stdout = os.path.join(local_log_dir, f"{workSpec.workerID}_stdout.txt") if local_log_dir else None
-            local_stderr = os.path.join(local_log_dir, f"{workSpec.workerID}_stderr.txt") if local_log_dir else None
-            local_runlog = os.path.join(local_log_dir, f"{workSpec.workerID}_globusiri.log") if local_log_dir else None
-            if self.logBaseURL and local_stdout:
+                worker_dir = os.path.join(log_sub_dir, str(workSpec.workerID))
+                os.makedirs(worker_dir, exist_ok=True)
+                os.chmod(worker_dir, 0o755)
+            elif workSpec.get_access_point():
+                worker_dir = workSpec.get_access_point()
+                os.makedirs(worker_dir, exist_ok=True)
+            # GlobusIRI names the downloaded stdout/stderr after the remote ones, <run_id>_std{out,err}.txt
+            local_stdout = os.path.join(worker_dir, f"{run_id}_stdout.txt") if worker_dir else None
+            local_stderr = os.path.join(worker_dir, f"{run_id}_stderr.txt") if worker_dir else None
+            local_runlog = os.path.join(worker_dir, f"{workSpec.workerID}_globusiri.log") if worker_dir else None
+            if self.logDir and self.logBaseURL:
                 gtag = self._log_url(local_stdout)
 
             overrides = {
@@ -230,6 +240,9 @@ class GlobusIriSubmitter(PluginBase):
                 "inputs": self._inputs(workSpec),
                 "template_vars": self._template_vars(workSpec, log_sub_dir, gtag),
             }
+            if worker_dir:
+                overrides["log"] = local_runlog
+                overrides["staging"] = {"https_stageout": {"local_dir": worker_dir}}
             if self.pandaAuthOrigin:
                 overrides["panda_auth_origin"] = self.pandaAuthOrigin
             from globusiri.jobfile import deep_merge
@@ -288,18 +301,25 @@ class GlobusIriSubmitter(PluginBase):
                 attrs[gu.PUSH_JOBS_ATTR] = push_jobs
             if iri_job_id:
                 attrs[gu.IRI_JOB_ID_ATTR] = iri_job_id
-            if local_log_dir:
-                attrs.update({gu.LOCAL_STDOUT_ATTR: local_stdout, gu.LOCAL_STDERR_ATTR: local_stderr, gu.LOCAL_RUNLOG_ATTR: local_runlog})
+            if worker_dir:
+                attrs.update(
+                    {
+                        gu.LOCAL_DOWNLOAD_DIR_ATTR: worker_dir,
+                        gu.LOCAL_STDOUT_ATTR: local_stdout,
+                        gu.LOCAL_STDERR_ATTR: local_stderr,
+                        gu.LOCAL_RUNLOG_ATTR: local_runlog,
+                    }
+                )
             workSpec.set_work_attributes(attrs)
             workSpec.batchID = run_id
 
             run_dir = self.g.config.paths.run_dir(run_id)
-            if local_log_dir:
+            if worker_dir:
                 # the rendered job script, as the "jdl"
-                local_batch = os.path.join(local_log_dir, f"{workSpec.workerID}_submit.sh")
+                local_batch = os.path.join(worker_dir, f"{workSpec.workerID}_submit.sh")
                 has_batch = gu.copy_file(str(run_dir / "executable_batch"), local_batch, tmpLog)
-                gu.copy_file(str(run_dir / "globusiri.log"), local_runlog, tmpLog)
-                if self.logBaseURL:
+                gu.make_readable(local_runlog)
+                if self.logDir and self.logBaseURL:
                     workSpec.set_log_file("stdout", self._log_url(local_stdout))
                     workSpec.set_log_file("stderr", self._log_url(local_stderr))
                     workSpec.set_log_file("batchlog", self._log_url(local_runlog))

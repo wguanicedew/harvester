@@ -19,7 +19,8 @@
 #      a GlobusIRI E2E transfer.
 #
 # Harvester sets per worker (on top of this file): inputs, archive_inputs: true,
-# staging.https_stageout.files, template_vars (harvesterID, workerID, pandaQueueName, gtag,
+# staging.https_stageout.files, log and staging.https_stageout.local_dir (the worker's log
+# directory: the run log, stdout/stderr and the reports go there), template_vars (harvesterID, workerID, pandaQueueName, gtag,
 # prodSourceLabel, mapType, submitMode=PUSH, jobsFile, nJobs, ...), and resources from the
 # queue config (nNode, nCorePerNode, nProcessPerNode, duration, ...). The submitter requires
 # as many ranks (n_node x n_process_per_node) as jobs per worker (nJobsPerWorker): one job per rank.

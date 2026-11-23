@@ -17,6 +17,16 @@
 # Remote paths (remote.*, e2e.base_path) are HPC *mount* paths; they are translated to
 # Globus paths by the `path_map` of the collection being accessed.
 #
+# PanDA user secrets (panda_secret_key below; upload_to_panda / download_from_panda) go through
+# Harvester's PanDA connection: the server URL and x509/OIDC credentials of [pandacon] in
+# panda_harvester.cfg, so they are secrets of Harvester's PanDA identity. The `globusiri` CLI
+# uses panda-client and its environment (PANDA_URL_SSL, X509_USER_PROXY, PANDA_AUTH, ...).
+# Without refresh tokens on the Harvester host (login/refresh run elsewhere, e.g. on the HPC,
+# with `globusiri <kind> refresh --upload-to-panda`), GlobusIriCredManager with
+# token_source: panda (or auto) downloads the access tokens from PanDA; no cron job runs
+# `globusiri ... download_from_panda` on the Harvester host. The uploader must use the same
+# PanDA identity as Harvester's [pandacon]: user secrets belong to the identity.
+#
 # Three independent tokens: iri (per facility), https (per site collection),
 # e2e (one Transfer token). They are not interchangeable. GlobusIriCredManager validates and
 # refreshes them; the submitter, preparator and stager do not validate them per run.

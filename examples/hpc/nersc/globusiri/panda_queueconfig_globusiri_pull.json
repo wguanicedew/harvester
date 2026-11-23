@@ -39,6 +39,7 @@
                 "name": "GlobusIriCredManager",
                 "globusiri_work_dir": "/opt/harvester/globusiri_work",
                 "globusiri_site": "NERSC_Perlmutter",
+                "token_source": "panda",
                 "min_lifetime": "6h"
             }
         ],

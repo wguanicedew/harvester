@@ -38,6 +38,7 @@
                 "name": "GlobusIriCredManager",
                 "globusiri_work_dir": "/opt/harvester/globusiri_work",
                 "globusiri_site": "ALCF_CRUX",
+                "token_source": "panda",
                 "min_lifetime": "6h"
             }
         ],

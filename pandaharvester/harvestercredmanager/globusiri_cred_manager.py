@@ -37,9 +37,21 @@ class GlobusIriCredManager(BaseCredManager):
     checks of the IRI API, the HTTPS collection and the E2E endpoints unless ``offline``).
     The credential is invalid if a check fails, or if a token file is missing, has an unknown
     expiry or expires within ``min_lifetime``.
-    renew_credential: ``GlobusIRI.refresh()`` (refresh token -> access token, never prompts) for
-    the token kinds that were invalid, optionally uploading them to PanDA, then validates again.
-    A missing refresh token needs a manual ``globusiri <kind> login``.
+    renew_credential: renews the tokens of the kinds that were invalid, then validates again.
+    Each token is renewed according to ``token_source``:
+
+    * refresh: refresh token -> access token on this host (never prompts), optionally uploading
+      it to PanDA. A missing refresh token needs a manual ``globusiri <kind> login``.
+    * panda: download the access token from its PanDA user secret (panda_secret_key in
+      sites.yaml). For a harvester host without refresh tokens: ``globusiri <kind> login`` and
+      ``globusiri <kind> refresh --upload-to-panda`` (e.g. from cron) run elsewhere, e.g. on the
+      HPC. No cron job is needed on the harvester host; this plugin replaces
+      ``globusiri <kind> download_from_panda`` there.
+    * auto (default): refresh if the token's refresh token file exists here, else panda.
+
+    PanDA secrets are read and written through harvester's PanDA connection ([pandacon] URL and
+    x509/OIDC credentials); PanDA user secrets belong to the identity that authenticates, so
+    the tokens must be uploaded by the same PanDA identity harvester uses.
 
     Parameters (credmanager pluginConfigs in panda_harvester.cfg, or a queue's "credmanagers"):
       globusiri_work_dir     GlobusIRI WORK_DIR (default: $GLOBUSIRI_WORK_DIR)
@@ -47,11 +59,15 @@ class GlobusIriCredManager(BaseCredManager):
       globusiri_sites        sites to check, list or comma-separated (default: all in sites.yaml)
       globusiri_site         one site (same as globusiri_sites: [site])
       kinds                  token kinds, list or comma-separated (default: iri,https,e2e)
-      min_lifetime           refresh tokens that expire within this, e.g. "6h" or seconds
-                             (default: defaults.refresh_min_lifetime in sites.yaml)
+      token_source           auto | refresh | panda (default: auto; see above)
+      min_lifetime           renew tokens that expire within this, e.g. "6h" or seconds
+                             (default: defaults.refresh_min_lifetime in sites.yaml); keep it
+                             longer than the credmanager sleepTime
       offline                only check the token files, no remote calls (default: false)
       strict                 warnings (e.g. token file readable by others) also fail (default: false)
-      upload_to_panda        upload refreshed tokens to their PanDA secrets (default: false)
+      upload_to_panda        upload refreshed tokens to their PanDA secrets (default: false), through
+                             harvester's PanDA connection ([pandacon] URL and x509/OIDC credentials),
+                             so they are secrets of harvester's PanDA identity
     """
 
     def __init__(self, **kwarg):
@@ -67,6 +83,9 @@ class GlobusIriCredManager(BaseCredManager):
         self.offline = _as_bool(getattr(self, "offline", None))
         self.strict = _as_bool(getattr(self, "strict", None))
         self.upload_to_panda = _as_bool(getattr(self, "upload_to_panda", None))
+        self.token_source = (getattr(self, "token_source", None) or "auto").lower()
+        if self.token_source not in ("auto", "refresh", "panda"):
+            raise ValueError(f"unknown token_source '{self.token_source}'; must be auto, refresh or panda")
         # token kinds found invalid by the last check_credential, refreshed by renew_credential
         self._bad_kinds = set(self.kinds)
         self._last_error = ""
@@ -144,7 +163,32 @@ class GlobusIriCredManager(BaseCredManager):
         main_log.debug(f"GlobusIRI tokens valid: kinds={self.kinds} sites={self.sites or 'all'}")
         return True
 
-    # refresh the invalid tokens, then check again
+    def _source(self, mgr):
+        if self.token_source != "auto":
+            return self.token_source
+        return "refresh" if mgr.refresh_file and mgr.refresh_file.is_file() else "panda"
+
+    def _renew_one(self, mgr, log):
+        """Renew one token (one facility, site or the e2e token). Returns an error string or None."""
+        label = f"{mgr.kind} token of {mgr.name or 'e2e'}" if mgr.kind != "e2e" else "e2e token"
+        source = self._source(mgr)
+        try:
+            if source == "refresh":
+                # min_lifetime=0: refresh now, the check found the token not usable
+                r = mgr.refresh(min_lifetime=0, upload_to_panda=self.upload_to_panda)
+                log.info(f"refreshed {label}: {r.reason}, uploaded to PanDA={r.uploaded}")
+            else:
+                data = mgr.download_from_panda()
+                exp = data.get("expires_at")
+                left = f"{(float(exp) - time.time()) / 3600:.1f}h" if exp else "unknown"
+                log.info(f"downloaded {label} from PanDA secret {mgr.panda_secret_key}: expires in {left}")
+            return None
+        except Exception as e:
+            err = f"failed to renew {label} ({source}): {type(e).__name__}: {e}"
+            log.error(err)
+            return err
+
+    # renew the invalid tokens, then check again
     def renew_credential(self):
         main_log = self.make_logger(_logger, f"config={getattr(self, 'setup_name', None)}", method_name="renew_credential")
         kinds = [k for k in self.kinds if k in self._bad_kinds] or list(self.kinds)
@@ -152,19 +196,16 @@ class GlobusIriCredManager(BaseCredManager):
         for kind in kinds:
             try:
                 for site, all_sites in self._targets(kind):
-                    # min_lifetime=0: refresh now, the check found the token not usable
-                    results = self.g.refresh(
-                        kind, site, all_sites=all_sites, min_lifetime=0, upload_to_panda=self.upload_to_panda, raise_errors=False
-                    )
-                    for r in results:
-                        if r.ok:
-                            main_log.info(f"refreshed {kind} token of {r.target}: {r.result.reason}, uploaded to PanDA={r.result.uploaded}")
-                        else:
-                            errors.append(f"{kind} {r.target}: {r.error}")
-                            main_log.error(f"failed to refresh {kind} token of {r.target}: {r.error}")
+                    for mgr in self.g.token_managers(kind, site, all_sites=all_sites):
+                        err = self._renew_one(mgr, main_log)
+                        if err:
+                            errors.append(err)
             except Exception as e:
                 errors.append(f"{kind}: {type(e).__name__}: {e}")
-                main_log.error(f"failed to refresh {kind} tokens: {type(e).__name__}: {e}")
+                main_log.error(f"failed to renew {kind} tokens: {type(e).__name__}: {e}")
         if self.check_credential():
             return True, ""
+        if not errors and self.token_source != "refresh":
+            # downloaded fine but still not valid: the copy in PanDA is old too
+            self._last_error += "; is the token still refreshed and uploaded to PanDA where its refresh token is?"
         return False, "; ".join(errors + [self._last_error]) if errors else self._last_error

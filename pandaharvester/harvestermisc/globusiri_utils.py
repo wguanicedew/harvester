@@ -8,6 +8,10 @@ stage-in/upload/stage-out steps), and the sweeper calls ``GlobusIRI.cancel()``.
 
 One harvester worker is one GlobusIRI run. Its run_id is stored in the worker's
 workAttributes (and used as batchID).
+
+GlobusIRI uses harvester's resources: sites.yaml from harvester's config directory, the
+harvester database for its run index, and harvester's PanDA connection ([pandacon] URL and
+x509/OIDC credentials) for PanDA user secrets (upload_to_panda / download_from_panda).
 """
 
 import os
@@ -53,7 +57,7 @@ def import_globusiri():
         import globusiri  # noqa: F401
         from globusiri import errors
     except ImportError as exc:
-        raise ImportError('globusiri is not installed; install it with: pip install "globusiri[panda]"') from exc
+        raise ImportError("globusiri is not installed; install it with: pip install globusiri") from exc
     return globusiri, errors
 
 
@@ -114,14 +118,66 @@ def _load_config(work_dir, config_path):
     return cfg
 
 
+class HarvesterPandaClient:
+    """PanDA user secrets through harvester's PanDA connection ([pandacon]: server URL, x509 cert/key
+    or OIDC token and origin, multihost_auth_config), with pandaclient.Client's interface, for
+    globusiri.panda_secrets.set_client. pandaclient would instead read PANDA_URL_SSL,
+    X509_USER_PROXY, PANDA_AUTH*, ... from the environment."""
+
+    def __init__(self):
+        self._communicator = None
+        self._comm_lock = threading.Lock()
+
+    def _comm(self):
+        with self._comm_lock:
+            if self._communicator is None:
+                from pandaharvester.harvestercore.communicator_pool import CommunicatorPool
+
+                self._communicator = CommunicatorPool()
+            return self._communicator
+
+    def set_user_secret(self, key, value):
+        ok, msg = self._comm().set_user_secret(key, value)
+        return 0, (bool(ok), msg)
+
+    def get_user_secrets(self):
+        secrets, msg = self._comm().get_user_secrets()
+        if secrets is None:
+            return 0, (False, msg)
+        return 0, (True, secrets)
+
+
+_panda_client = None
+
+
+def use_harvester_panda():
+    """Make GlobusIRI talk to PanDA through harvester's connection (once per process)."""
+    global _panda_client
+    if _panda_client is not None or getattr(harvester_config, "pandacon", None) is None:
+        return
+    try:
+        from globusiri import panda_secrets
+    except ImportError:
+        return
+    if not hasattr(panda_secrets, "set_client"):
+        _logger.warning("this globusiri version has no panda_secrets.set_client; PanDA secrets use panda-client and its environment")
+        _panda_client = False
+        return
+    _panda_client = HarvesterPandaClient()
+    panda_secrets.set_client(_panda_client)
+    _logger.debug("GlobusIRI uses harvester's PanDA connection for PanDA user secrets")
+
+
 def get_globusiri(work_dir=None, config=None):
     """A GlobusIRI instance per (work_dir, config), shared by the plugins of this process.
 
     work_dir: GlobusIRI WORK_DIR (default: $GLOBUSIRI_WORK_DIR, else the per-user data dir).
     config:   path to sites.yaml (default: see default_config_path).
-    The run index is the harvester database when harvester uses MariaDB (see _load_config).
+    The run index is the harvester database when harvester uses MariaDB (see _load_config), and
+    PanDA user secrets go through harvester's PanDA connection (see use_harvester_panda).
     """
     globusiri, _ = import_globusiri()
+    use_harvester_panda()
     config_path = default_config_path(config)
     key = (work_dir, config_path)
     with _lock:

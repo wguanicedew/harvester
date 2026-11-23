@@ -688,6 +688,74 @@ class PandaCommunicator(BaseCommunicator):
 
         return ret_value, ret_message
 
+    # get the user secrets of harvester's PanDA identity
+    def get_user_secrets(self) -> tuple[dict | None, str]:
+        """
+        Get the PanDA user secrets of the identity harvester authenticates with (pandacon)
+
+        :return: a tuple of ({key: value} or None on failure, error message)
+        """
+        tmp_log = self.make_logger(method_name="get_user_secrets")
+        tmp_log.debug("Start")
+
+        tmp_status, tmp_response = self.request_ssl("GET", "creds/get_user_secrets", {})
+
+        # Communication issue
+        if tmp_status is False:
+            core_utils.dump_error_message(tmp_log, tmp_response)
+            return None, str(tmp_response)
+
+        # Parse the response
+        tmp_success = tmp_response.get("success", False)
+        tmp_message = tmp_response.get("message")
+        tmp_data = tmp_response.get("data")
+
+        if not tmp_success:
+            core_utils.dump_error_message(tmp_log, tmp_message)
+            return None, str(tmp_message)
+
+        # the server returns the secrets as a JSON string
+        try:
+            secrets = json.loads(tmp_data) if isinstance(tmp_data, str) else (tmp_data or {})
+        except ValueError as e:
+            err_msg = f"cannot decode user secrets: {e}"
+            tmp_log.error(err_msg)
+            return None, err_msg
+
+        # values are secret; log only the keys
+        tmp_log.debug(f"Done with keys {sorted(secrets)}")
+        return secrets, ""
+
+    # set a user secret of harvester's PanDA identity
+    def set_user_secret(self, key: str, value: str) -> tuple[bool, str]:
+        """
+        Set a PanDA user secret of the identity harvester authenticates with (pandacon)
+
+        :param key: secret name
+        :param value: secret value (None to delete the secret)
+
+        :return: a tuple of (True/False, message)
+        """
+        tmp_log = self.make_logger(method_name="set_user_secret")
+        tmp_log.debug(f"Start key={key}")
+
+        data = {"key": key, "value": value}
+        tmp_status, tmp_response = self.request_ssl("POST", "creds/set_user_secrets", data)
+
+        # Communication issue
+        if tmp_status is False:
+            core_utils.dump_error_message(tmp_log, tmp_response)
+            return False, str(tmp_response)
+
+        tmp_success = tmp_response.get("success", False)
+        tmp_message = tmp_response.get("message")
+        if not tmp_success:
+            core_utils.dump_error_message(tmp_log, tmp_message)
+            return False, str(tmp_message)
+
+        tmp_log.debug(f"Done key={key}")
+        return True, str(tmp_message or "")
+
     # get resource types
     def get_resource_types(self):
         tmp_log = self.make_logger(method_name="get_resource_types")

@@ -1,0 +1,62 @@
+# GlobusIRI job file for harvester PUSH mode on NERSC Perlmutter: harvester has the jobs, the
+# ranks run them with push-mode pilots. Used by GlobusIriSubmitter (queue config:
+# globusiri_job). Copy it to <WORK_DIR>/jobs/ and perlmutter_push_template.sh to
+# <WORK_DIR>/templates/ (or give absolute paths).
+#
+# The flow, per worker:
+#   1. GlobusIriPreparator stages each job's inputs in with a GlobusIRI E2E transfer (bulk
+#      manifest) to their Rucio paths under the site's e2e.base_path.
+#   2. GlobusIriSubmitter puts, for each job, HPCJobs.json, PoolFileCatalog_H.xml and the list
+#      of staged-in inputs into the input archive as <PandaID>/..., plus globusiri_jobs.txt
+#      (the PandaIDs). It also asks GlobusIRI to download outputs/<PandaID>_report.tar.gz.
+#   3. The job script: rank 0 extracts the archive; rank r runs the jobs on lines r, r+N, ...
+#      of globusiri_jobs.txt, each with a push-mode pilot in <run dir>/<PandaID>/, and packs the
+#      pilot's worker_attributes.json, jobReport.json, event_status.dump.json into
+#      outputs/<PandaID>_report.tar.gz.
+#   4. GlobusIriMonitor: when the run is done (job ended and reports downloaded), extracts the
+#      reports into the jobs' access points, where harvester's messenger reads them.
+#   5. GlobusIriStager stages the outputs out from the HPC paths in event_status.dump.json with
+#      a GlobusIRI E2E transfer.
+#
+# Harvester sets per worker (on top of this file): inputs, archive_inputs: true,
+# staging.https_stageout.files, template_vars (harvesterID, workerID, pandaQueueName, gtag,
+# prodSourceLabel, mapType, submitMode=PUSH, jobsFile, nJobs, ...), and resources from the
+# queue config (nNode, nCorePerNode, nProcessPerNode, duration, ...). The submitter requires
+# as many ranks (n_node x n_process_per_node) as jobs per worker (nJobsPerWorker): one job per rank.
+
+site: NERSC_Perlmutter
+name: harvester-push
+template_file: perlmutter_push_template.sh
+
+template_vars:
+  pilotPy: /global/cfs/cdirs/m2616/harvester_workdir/pilot_env/pilot3/pilot.py   # your pilot
+  pilotUser: ATLAS
+  pilotExtraArgs: ""            # more pilot.py arguments, e.g. "--allow-same-user false"
+
+resources:
+  project: m2616
+  queue: debug
+  constraint: cpu
+  n_node: 1
+  n_core_per_node: 256          # Slurm CPUs; 256 / 4 = 64 per job
+  n_process_per_node: 4         # jobs running at once per node
+  duration: 1h
+  launcher: null                # NERSC's IRI runs the script under srun, once per rank
+  exclusive_node_use: true
+
+inputs: {}                      # harvester adds the jobs' files and the PanDA token/proxy
+archive_inputs: true            # one archive; rank 0 extracts it, the other ranks wait
+panda_auth_origin: atlas.pilot
+
+staging:
+  e2e:
+    enabled: false              # harvester's preparator and stager move the data
+  https_stageout:
+    stdout_stderr: true
+    files: []                   # harvester sets outputs/<PandaID>_report.tar.gz
+
+cleanup:
+  # must stay false: the outputs are in the run directory until harvester's stager has
+  # staged them out (GlobusIriSweeper cleanup_remote: true removes it afterwards)
+  remote_run_dir: false
+  e2e_stagein: false

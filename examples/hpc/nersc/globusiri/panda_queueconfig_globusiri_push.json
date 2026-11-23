@@ -1,0 +1,67 @@
+{
+    "NERSC_Perlmutter_GlobusIRI_PUSH": {
+        "prodSourceLabel": "managed",
+        "nQueueLimitJob": 4,
+        "nQueueLimitWorker": 1,
+        "maxWorkers": 1,
+        "mapType": "ManyToOne",
+        "maxSubmissionAttempts": 3,
+        "allowJobMixture": true,
+        "preparator": {
+            "name": "GlobusIriPreparator",
+            "module": "pandaharvester.harvesterpreparator.globusiri_preparator",
+            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_site": "NERSC_Perlmutter"
+        },
+        "submitter": {
+            "name": "GlobusIriSubmitter",
+            "module": "pandaharvester.harvestersubmitter.globusiri_submitter",
+            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_site": "NERSC_Perlmutter",
+            "globusiri_job": "perlmutter_push_job.yaml",
+            "submit_mode": "push",
+            "globusiri_validate": true,
+            "x509UserProxy": "/cephfs/atlpan/harvester/proxy/x509up_u25606_prod",
+            "pandaAuthOrigin": "atlas.pilot",
+            "pandaTokenFilename": "panda_token",
+            "pandaTokenDir": "/cephfs/atlpan/harvester/tokens/pandaserver",
+            "pandaTokenKeyPath": "/cephfs/atlpan/harvester/keys/panda_token_key",
+            "nNode": 1,
+            "nCorePerNode": 256,
+            "nProcessPerNode": 4,
+            "duration": 3600,
+            "constraint": "cpu",
+            "project": "m2616",
+            "remoteQueueName": "debug",
+            "logDir": "/data/atlpan/job_logs",
+            "logBaseURL": "https://aipanda176.cern.ch/job_logs"
+        },
+        "workerMaker": {
+            "name": "SimpleWorkerMaker",
+            "module": "pandaharvester.harvesterworkermaker.simple_worker_maker",
+            "nJobsPerWorker": 4
+        },
+        "messenger": {
+            "name": "SharedFileMessenger",
+            "module": "pandaharvester.harvestermessenger.shared_file_messenger",
+            "accessPoint": "/data/atlpan/harvester_wdirs/${harvesterID}/${_workerID_3.2}/${_workerID_1.0}/${workerID}"
+        },
+        "stager": {
+            "name": "GlobusIriStager",
+            "module": "pandaharvester.harvesterstager.globusiri_stager",
+            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_site": "NERSC_Perlmutter"
+        },
+        "monitor": {
+            "name": "GlobusIriMonitor",
+            "module": "pandaharvester.harvestermonitor.globusiri_monitor",
+            "globusiri_work_dir": "/opt/harvester/globusiri_work"
+        },
+        "sweeper": {
+            "name": "GlobusIriSweeper",
+            "module": "pandaharvester.harvestersweeper.globusiri_sweeper",
+            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "cleanup_remote": false
+        }
+    }
+}

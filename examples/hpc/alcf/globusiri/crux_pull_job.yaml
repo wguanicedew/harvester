@@ -1,0 +1,48 @@
+# GlobusIRI job file for harvester PULL mode on ALCF Crux: each rank runs a pilot that
+# gets its job from PanDA. Used by GlobusIriSubmitter (queue config: globusiri_job). Copy it to
+# <WORK_DIR>/jobs/ and crux_pull_template.sh to <WORK_DIR>/templates/ (or give absolute
+# paths). Merge order (later wins): sites.<site>.job_defaults < this file < what harvester sets
+# per worker (resources from the queue config, inputs, template_vars).
+#
+# Harvester sets per worker:
+#   inputs:        pandaTokenFilename, pandaTokenKeyPath, x509UserProxy (when configured)
+#   template_vars: harvesterID, workerID, pandaQueueName, computingSite, gtag, jobType,
+#                  prodSourceLabel, pilotType, mapType, accessPoint, logDir, submitMode=PULL
+#   resources:     n_node, n_core_per_node, n_process_per_node, duration, queue, project,
+#                  constraint (nNode, nCorePerNode, ... in the queue config)
+
+site: ALCF_CRUX
+name: harvester-pull
+template_file: crux_pull_template.sh
+
+template_vars:
+  # site pilot wrapper; each rank copies it into <run dir>/rank_<N>/ and runs it there
+  pilotWrapper: /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/pilot_env/harvester_HPC/alcf_wrapper-wrapper-3.sh
+  pilotPy: /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/pilot_env/pilot3-3.14.4.19/pilot.py   # exported as Local_Pilot for the wrapper
+
+resources:
+  project: ATLAS_workflow_ALCF
+  queue: debug
+  n_node: 1
+  n_core_per_node: 128          # physical cores; 128 / 4 = 32 per rank (mpiexec --depth)
+  n_process_per_node: 4         # pilots per node
+  duration: 1h
+  launcher: null                # Crux's IRI runs the script once; it starts the ranks with mpiexec
+  custom_attributes:
+    filesystems: home:eagle
+    place: scatter
+
+inputs: {}                      # harvester adds the PanDA token/key and the X509 proxy
+archive_inputs: false
+panda_auth_origin: atlas.pilot
+
+staging:
+  e2e:
+    enabled: false
+  https_stageout:
+    stdout_stderr: true         # the monitor copies them into harvester's logDir
+    files: []
+
+cleanup:
+  remote_run_dir: false         # GlobusIriSweeper cleanup_remote: true removes it instead
+  e2e_stagein: false

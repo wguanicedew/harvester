@@ -1,0 +1,46 @@
+# GlobusIRI job file for harvester PULL mode on NERSC Perlmutter: each rank runs a pilot that
+# gets its job from PanDA. Used by GlobusIriSubmitter (queue config: globusiri_job). Copy it to
+# <WORK_DIR>/jobs/ and perlmutter_pull_template.sh to <WORK_DIR>/templates/ (or give absolute
+# paths). Merge order (later wins): sites.<site>.job_defaults < this file < what harvester sets
+# per worker (resources from the queue config, inputs, template_vars).
+#
+# Harvester sets per worker:
+#   inputs:        pandaTokenFilename, pandaTokenKeyPath, x509UserProxy (when configured)
+#   template_vars: harvesterID, workerID, pandaQueueName, computingSite, gtag, jobType,
+#                  prodSourceLabel, pilotType, mapType, accessPoint, logDir, submitMode=PULL
+#   resources:     n_node, n_core_per_node, n_process_per_node, duration, queue, project,
+#                  constraint (nNode, nCorePerNode, ... in the queue config)
+
+site: NERSC_Perlmutter
+name: harvester-pull
+template_file: perlmutter_pull_template.sh
+
+template_vars:
+  # site pilot wrapper; each rank copies it into <run dir>/rank_<N>/ and runs it there
+  pilotWrapper: /global/cfs/cdirs/m2616/harvester_workdir/pilot_env/wrapper-wrapper-3.sh
+
+resources:
+  project: m2616
+  queue: debug
+  constraint: cpu
+  n_node: 1
+  n_core_per_node: 256          # Slurm CPUs (128 cores x 2 hyperthreads); 256 / 4 = 64 per pilot
+  n_process_per_node: 4         # pilots per node
+  duration: 1h
+  launcher: null                # NERSC's IRI runs the script under srun, once per rank
+  exclusive_node_use: true
+
+inputs: {}                      # harvester adds the PanDA token/key and the X509 proxy
+archive_inputs: false
+panda_auth_origin: atlas.pilot
+
+staging:
+  e2e:
+    enabled: false
+  https_stageout:
+    stdout_stderr: true         # the monitor copies them into harvester's logDir
+    files: []
+
+cleanup:
+  remote_run_dir: false         # GlobusIriSweeper cleanup_remote: true removes it instead
+  e2e_stagein: false

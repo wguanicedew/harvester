@@ -1,0 +1,159 @@
+import os
+import tarfile
+
+from pandaharvester.harvestercore import core_utils
+from pandaharvester.harvestercore.plugin_base import PluginBase
+from pandaharvester.harvestercore.work_spec import WorkSpec
+from pandaharvester.harvestermisc import globusiri_utils as gu
+
+# logger
+baseLogger = core_utils.setup_logger("globusiri_monitor")
+
+# GlobusIRI plugin_status uses the same strings as WorkSpec.ST_*
+_STATUS_MAP = {
+    "submitted": WorkSpec.ST_submitted,
+    "running": WorkSpec.ST_running,
+    "finished": WorkSpec.ST_finished,
+    "failed": WorkSpec.ST_failed,
+    "cancelled": WorkSpec.ST_cancelled,
+}
+_TERMINAL_STATUSES = (WorkSpec.ST_finished, WorkSpec.ST_failed, WorkSpec.ST_cancelled)
+
+
+# monitor using GlobusIRI
+class GlobusIriMonitor(PluginBase):
+    """Check GlobusIRI runs created by GlobusIriSubmitter.
+
+    Each check_workers call is one non-blocking GlobusIRI monitor pass over the workers' runs:
+    it checks the current step of each run (Globus transfer, IRI job) and starts the next one
+    (upload, submit, stdout/stderr download, e2e stage-out, cleanup). A worker is finished only
+    when its whole workflow is done. The downloaded stdout/stderr and the run's GlobusIRI log
+    are copied to the local log paths recorded by the submitter (served under logBaseURL).
+    In push mode, each job's downloaded <PandaID>_report.tar.gz is extracted into the job's
+    access point, so the messenger finds the pilot's worker_attributes.json, jobReport.json and
+    event_status.dump.json (whose output paths are on the HPC, for GlobusIriStager).
+
+    Queue config parameters: globusiri_work_dir, globusiri_config (as for the submitter).
+    """
+
+    def __init__(self, **kwarg):
+        PluginBase.__init__(self, **kwarg)
+        self.globusiri_work_dir = kwarg.get("globusiri_work_dir")
+        self.globusiri_config = kwarg.get("globusiri_config")
+        gu.import_globusiri()
+        self.g = gu.get_globusiri(self.globusiri_work_dir, self.globusiri_config)
+
+    def _copy_logs(self, workspec, run_id, state, logger):
+        attrs = workspec.workAttributes or {}
+        run_dir = self.g.config.paths.run_dir(run_id)
+        gu.copy_file(str(run_dir / "globusiri.log"), attrs.get(gu.LOCAL_RUNLOG_ATTR), logger)
+        if workspec.status not in _TERMINAL_STATUSES:
+            return
+        # the https_stageout step downloads stdout/stderr into the run directory
+        sub = ((state.get("steps") or {}).get("upload") or {}).get("submission") or {}
+        for remote_key, attr in (("stdout_path", gu.LOCAL_STDOUT_ATTR), ("stderr_path", gu.LOCAL_STDERR_ATTR)):
+            remote, local = sub.get(remote_key), attrs.get(attr)
+            if not remote or not local or os.path.exists(local):
+                continue
+            src = run_dir / os.path.basename(remote)
+            if gu.copy_file(str(src), local, logger):
+                logger.debug(f"copied {src} to {local}")
+
+    def _extract_push_reports(self, workspec, run_id, logger):
+        """Push mode: put each job's pilot files (worker_attributes.json, jobReport.json,
+        event_status.dump.json) into its access point, where the messenger reads them after
+        this check. Returns the PandaIDs whose report is missing."""
+        push_jobs = (workspec.workAttributes or {}).get(gu.PUSH_JOBS_ATTR) or {}
+        run_dir = self.g.config.paths.run_dir(run_id)
+        missing = []
+        for pid, job_ap in push_jobs.items():
+            marker = os.path.join(job_ap, gu.PUSH_REPORT_EXTRACTED)
+            if os.path.exists(marker):
+                continue
+            tar_path = run_dir / f"{pid}{gu.PUSH_REPORT_SUFFIX}"
+            if not tar_path.is_file():
+                missing.append(pid)
+                continue
+            try:
+                names = gu.extract_report(str(tar_path), job_ap, logger)
+                with open(marker, "w") as f:
+                    f.write(" ".join(names) + "\n")
+                logger.debug(f"extracted {names} from {tar_path} into {job_ap}")
+            except (OSError, tarfile.TarError) as e:
+                logger.error(f"failed to extract {tar_path} into {job_ap}: {e}")
+                missing.append(pid)
+        return missing
+
+    def check_workers(self, workspec_list):
+        _, errors = gu.import_globusiri()
+        tmpLog = self.make_logger(baseLogger, method_name="check_workers")
+
+        run_ids = {}
+        for workSpec in workspec_list:
+            run_id = gu.get_run_id(workSpec)
+            if run_id:
+                run_ids[workSpec.workerID] = run_id
+        try:
+            results = self.g.monitor(list(run_ids.values())) if run_ids else {}
+        except Exception as e:
+            # e.g. the run index is unreachable; try again next cycle
+            tmpLog.error(f"GlobusIRI monitor failed: {type(e).__name__}: {e}")
+            return False, f"GlobusIRI monitor failed: {e}"
+
+        retList = []
+        for workSpec in workspec_list:
+            tmpLog = self.make_logger(baseLogger, f"workerID={workSpec.workerID}", method_name="check_workers")
+            run_id = run_ids.get(workSpec.workerID)
+            if not run_id:
+                retList.append((WorkSpec.ST_failed, "no GlobusIRI run_id, worker is not submitted"))
+                continue
+
+            r = results.get(run_id)
+            if not isinstance(r, dict):
+                # busy (another process is advancing it) or a per-run error: keep the current status,
+                # unless the run does not exist at all
+                try:
+                    self.g.run_state(run_id)
+                except errors.ConfigError as e:
+                    retList.append((WorkSpec.ST_failed, f"GlobusIRI run {run_id} not found: {e}"))
+                    continue
+                except Exception:
+                    pass
+                tmpLog.warning(f"GlobusIRI run {run_id}: {r}; keeping status {workSpec.status}")
+                retList.append((workSpec.status or WorkSpec.ST_submitted, str(r or "")))
+                continue
+
+            plugin_status = r.get("plugin_status")
+            newStatus = _STATUS_MAP.get(plugin_status, WorkSpec.ST_failed)
+            steps = r.get("steps") or {}
+            iri_job_id = (steps.get("submit") or {}).get("job_id")
+            mon = steps.get("monitor") or {}
+            if iri_job_id:
+                workSpec.set_work_attributes({gu.IRI_JOB_ID_ATTR: iri_job_id})
+            if mon.get("state"):
+                workSpec.nativeStatus = mon.get("state")
+            if mon.get("exit_code") is not None:
+                workSpec.nativeExitCode = mon.get("exit_code")
+            tmpLog.debug(
+                f"GlobusIRI run {run_id}: status={r.get('status')} step={r.get('current_step')} iri_job_id={iri_job_id} "
+                f"iri_state={mon.get('state')} -> workerStatus {newStatus}"
+            )
+
+            diag = ""
+            if newStatus in (WorkSpec.ST_failed, WorkSpec.ST_cancelled):
+                diag = str(r.get("message") or r.get("last_error") or r.get("status") or "")
+            elif r.get("status") not in (None, "active", "finished"):
+                # e.g. download_failed: the job finished but its logs could not be downloaded
+                diag = f"GlobusIRI run status {r.get('status')}"
+
+            # copy the logs with the status the worker is about to get
+            workSpec.status = newStatus
+            self._copy_logs(workSpec, run_id, r, tmpLog)
+            if newStatus in _TERMINAL_STATUSES and (workSpec.workAttributes or {}).get(gu.PUSH_JOBS_ATTR):
+                missing = self._extract_push_reports(workSpec, run_id, tmpLog)
+                if missing:
+                    msg = f"no pilot report for PandaIDs {missing}"
+                    tmpLog.warning(msg)
+                    diag = f"{diag}; {msg}" if diag else msg
+            retList.append((newStatus, diag))
+        return True, retList

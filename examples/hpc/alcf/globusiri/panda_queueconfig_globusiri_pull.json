@@ -13,7 +13,7 @@
         "submitter": {
             "name": "GlobusIriSubmitter",
             "module": "pandaharvester.harvestersubmitter.globusiri_submitter",
-            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_work_dir": "/data/harvester/globusiri_work",
             "globusiri_site": "ALCF_CRUX",
             "globusiri_job": "crux_pull_job.yaml",
             "submit_mode": "pull",
@@ -36,7 +36,7 @@
             {
                 "module": "pandaharvester.harvestercredmanager.globusiri_cred_manager",
                 "name": "GlobusIriCredManager",
-                "globusiri_work_dir": "/opt/harvester/globusiri_work",
+                "globusiri_work_dir": "/data/harvester/globusiri_work",
                 "globusiri_site": "ALCF_CRUX",
                 "token_source": "panda",
                 "min_lifetime": "6h"
@@ -58,12 +58,12 @@
         "monitor": {
             "name": "GlobusIriMonitor",
             "module": "pandaharvester.harvestermonitor.globusiri_monitor",
-            "globusiri_work_dir": "/opt/harvester/globusiri_work"
+            "globusiri_work_dir": "/data/harvester/globusiri_work"
         },
         "sweeper": {
             "name": "GlobusIriSweeper",
             "module": "pandaharvester.harvestersweeper.globusiri_sweeper",
-            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_work_dir": "/data/harvester/globusiri_work",
             "cleanup_remote": false
         }
     }

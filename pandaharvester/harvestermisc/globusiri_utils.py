@@ -116,6 +116,13 @@ def init_work_dir(work_dir, config_path):
     paths = Paths(work_dir) if work_dir else Paths()
     if str(paths.root) in _initialized_work_dirs:
         return
+    try:
+        paths.root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OSError(
+            f"cannot create GlobusIRI WORK_DIR {paths.root} ({exc}); set a writable one with globusiri_work_dir "
+            "in the queue config (or credmanager pluginConfigs), or $GLOBUSIRI_WORK_DIR"
+        ) from exc
     seeded = None
     if config_path is None and not paths.default_config.exists():
         template = os.path.join(harvester_config_dir(), SITES_CONFIG_NAME + ".rpmnew")
@@ -213,6 +220,7 @@ def get_globusiri(work_dir=None, config=None):
 
     work_dir: GlobusIRI WORK_DIR (default: $GLOBUSIRI_WORK_DIR, else the per-user data dir).
     config:   path to sites.yaml (default: see default_config_path).
+    WORK_DIR is initialized (directories, example files, sites.yaml if none) on first use.
     The run index is the harvester database when harvester uses MariaDB (see _load_config), and
     PanDA user secrets go through harvester's PanDA connection (see use_harvester_panda).
     """

@@ -89,6 +89,13 @@ class GlobusIriCredManager(BaseCredManager):
         # token kinds found invalid by the last check_credential, refreshed by renew_credential
         self._bad_kinds = set(self.kinds)
         self._last_error = ""
+        # notes on downloaded tokens (e.g. a PanDA secret without expiry), added to renewal errors
+        self._renew_notes = []
+        # the credmanager agent's execute_monit reports check_credential_lifetime keyed by outCertFile.
+        # The tokens belong to the GlobusIRI site(s) (iri per facility, https per site, e2e), not to
+        # the queue: key by site, so queues of one site share a key and each site has its own
+        if not getattr(self, "outCertFile", None):
+            self.outCertFile = f"globusiri:{','.join(sorted(self.sites)) if self.sites else 'all_sites'}"
         gu.import_globusiri()
         self.g = gu.get_globusiri(self.globusiri_work_dir, self.globusiri_config)
 
@@ -180,8 +187,17 @@ class GlobusIriCredManager(BaseCredManager):
             else:
                 data = mgr.download_from_panda()
                 exp = data.get("expires_at")
-                left = f"{(float(exp) - time.time()) / 3600:.1f}h" if exp else "unknown"
-                log.info(f"downloaded {label} from PanDA secret {mgr.panda_secret_key}: expires in {left}")
+                if exp:
+                    log.info(f"downloaded {label} from PanDA secret {mgr.panda_secret_key}: expires in {(float(exp) - time.time()) / 3600:.1f}h")
+                else:
+                    # `globusiri <kind> refresh --upload-to-panda` always stores expires_at
+                    note = (
+                        f"PanDA secret {mgr.panda_secret_key} of the {label} has no expires_at, so it was not uploaded "
+                        f"by `{mgr.fix('refresh')} --upload-to-panda` with harvester's PanDA identity (old or manual "
+                        "upload, or another format); re-upload it from the host with the refresh token"
+                    )
+                    log.warning(note)
+                    self._renew_notes.append(note)
             return None
         except Exception as e:
             err = f"failed to renew {label} ({source}): {type(e).__name__}: {e}"
@@ -193,6 +209,7 @@ class GlobusIriCredManager(BaseCredManager):
         main_log = self.make_logger(_logger, f"config={getattr(self, 'setup_name', None)}", method_name="renew_credential")
         kinds = [k for k in self.kinds if k in self._bad_kinds] or list(self.kinds)
         errors = []
+        self._renew_notes = []
         for kind in kinds:
             try:
                 for site, all_sites in self._targets(kind):
@@ -205,7 +222,9 @@ class GlobusIriCredManager(BaseCredManager):
                 main_log.error(f"failed to renew {kind} tokens: {type(e).__name__}: {e}")
         if self.check_credential():
             return True, ""
-        if not errors and self.token_source != "refresh":
+        if self._renew_notes:
+            self._last_error += "; " + "; ".join(self._renew_notes)
+        elif not errors and self.token_source != "refresh":
             # downloaded fine but still not valid: the copy in PanDA is old too
             self._last_error += "; is the token still refreshed and uploaded to PanDA where its refresh token is?"
         return False, "; ".join(errors + [self._last_error]) if errors else self._last_error

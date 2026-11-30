@@ -10,13 +10,13 @@
         "preparator": {
             "name": "GlobusIriPreparator",
             "module": "pandaharvester.harvesterpreparator.globusiri_preparator",
-            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_work_dir": "/data/harvester/globusiri_work",
             "globusiri_site": "ALCF_CRUX"
         },
         "submitter": {
             "name": "GlobusIriSubmitter",
             "module": "pandaharvester.harvestersubmitter.globusiri_submitter",
-            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_work_dir": "/data/harvester/globusiri_work",
             "globusiri_site": "ALCF_CRUX",
             "globusiri_job": "crux_push_job.yaml",
             "submit_mode": "push",
@@ -38,7 +38,7 @@
             {
                 "module": "pandaharvester.harvestercredmanager.globusiri_cred_manager",
                 "name": "GlobusIriCredManager",
-                "globusiri_work_dir": "/opt/harvester/globusiri_work",
+                "globusiri_work_dir": "/data/harvester/globusiri_work",
                 "globusiri_site": "ALCF_CRUX",
                 "token_source": "panda",
                 "min_lifetime": "6h"
@@ -57,18 +57,18 @@
         "stager": {
             "name": "GlobusIriStager",
             "module": "pandaharvester.harvesterstager.globusiri_stager",
-            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_work_dir": "/data/harvester/globusiri_work",
             "globusiri_site": "ALCF_CRUX"
         },
         "monitor": {
             "name": "GlobusIriMonitor",
             "module": "pandaharvester.harvestermonitor.globusiri_monitor",
-            "globusiri_work_dir": "/opt/harvester/globusiri_work"
+            "globusiri_work_dir": "/data/harvester/globusiri_work"
         },
         "sweeper": {
             "name": "GlobusIriSweeper",
             "module": "pandaharvester.harvestersweeper.globusiri_sweeper",
-            "globusiri_work_dir": "/opt/harvester/globusiri_work",
+            "globusiri_work_dir": "/data/harvester/globusiri_work",
             "cleanup_remote": false
         }
     }

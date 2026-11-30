@@ -50,6 +50,7 @@ PUSH_REPORT_EXTRACTED = ".globusiri_report_extracted"
 
 _lock = threading.Lock()
 _instances = {}
+_initialized_work_dirs = set()
 
 
 def import_globusiri():
@@ -98,6 +99,45 @@ def harvester_db_url():
     )
     # str(url) would mask the password
     return url.render_as_string(hide_password=False)
+
+
+def init_work_dir(work_dir, config_path):
+    """Initialize GlobusIRI's WORK_DIR (once per process and WORK_DIR), like ``globusiri init``:
+    create config/, tokens/ (0700), runs/, logs/, jobs/, ... and the example job files, keeping
+    existing files. If no sites.yaml is configured (config_path is None) and
+    <WORK_DIR>/config/sites.yaml does not exist, it is created from harvester's template
+    (<harvester config dir>/globusiri_sites.yaml.rpmnew) if installed, else from GlobusIRI's
+    example; review it, or put the real one at <harvester config dir>/globusiri_sites.yaml.
+    An explicitly configured sites.yaml (globusiri_config or $GLOBUSIRI_CONFIG) is never created."""
+    _, errors = import_globusiri()
+    from globusiri.api import init as globusiri_init
+    from globusiri.paths import Paths
+
+    paths = Paths(work_dir) if work_dir else Paths()
+    if str(paths.root) in _initialized_work_dirs:
+        return
+    seeded = None
+    if config_path is None and not paths.default_config.exists():
+        template = os.path.join(harvester_config_dir(), SITES_CONFIG_NAME + ".rpmnew")
+        if os.path.isfile(template):
+            paths.config_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(template, paths.default_config)
+            seeded = template
+    try:
+        res = globusiri_init(str(paths.root))
+        if config_path is None and seeded is None and paths.default_config in res.get("written", []):
+            seeded = "GlobusIRI's example sites.yaml"
+    except errors.ConfigError as exc:
+        # e.g. WORK_DIR inside a git work tree: still create the directories
+        _logger.warning(f"globusiri init of WORK_DIR {paths.root} failed: {exc}; only creating its directories")
+        paths.ensure()
+    if seeded:
+        _logger.warning(
+            f"no GlobusIRI sites.yaml was configured; created {paths.default_config} from {seeded}. Review it, "
+            f"or put the real one at {os.path.join(harvester_config_dir(), SITES_CONFIG_NAME)} (or set globusiri_config)"
+        )
+    _logger.debug(f"GlobusIRI WORK_DIR {paths.root} initialized")
+    _initialized_work_dirs.add(str(paths.root))
 
 
 def _load_config(work_dir, config_path):
@@ -183,6 +223,7 @@ def get_globusiri(work_dir=None, config=None):
     with _lock:
         g = _instances.get(key)
         if g is None:
+            init_work_dir(work_dir, config_path)
             g = globusiri.GlobusIRI(_load_config(work_dir, config_path), work_dir=work_dir)
             _instances[key] = g
         return g

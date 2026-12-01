@@ -83,6 +83,27 @@ class GlobusIriMonitor(PluginBase):
                     logger.debug(f"copied {src} to {local}")
                     break
 
+    def _log_locations(self, workspec, run_id, state, logger):
+        """Log where the worker's stdout, stderr and GlobusIRI run log are: the local file (and
+        whether it is there), its URL (logBaseURL, set by the submitter), and the remote path."""
+        attrs = workspec.workAttributes or {}
+        sub = ((state.get("steps") or {}).get("upload") or {}).get("submission") or {}
+        parts = []
+        for name, local_attr, url_key, remote_key in (
+            ("stdout", gu.LOCAL_STDOUT_ATTR, "stdOut", "stdout_path"),
+            ("stderr", gu.LOCAL_STDERR_ATTR, "stdErr", "stderr_path"),
+            ("runlog", gu.LOCAL_RUNLOG_ATTR, "batchLog", None),
+        ):
+            local = attrs.get(local_attr)
+            desc = f"{local} ({'ok' if os.path.isfile(local) else 'missing'})" if local else "-"
+            if attrs.get(url_key):
+                desc += f" url={attrs[url_key]}"
+            if remote_key and sub.get(remote_key):
+                desc += f" remote={sub[remote_key]}"
+            parts.append(f"{name}={desc}")
+        parts.append(f"run_dir={self.g.config.paths.run_dir(run_id)}")
+        logger.debug(f"GlobusIRI run {run_id} logs: " + " ".join(parts))
+
     def _extract_push_reports(self, workspec, run_id, logger):
         """Push mode: put each job's pilot files (worker_attributes.json, jobReport.json,
         event_status.dump.json) into its access point, where the messenger reads them after
@@ -173,6 +194,8 @@ class GlobusIriMonitor(PluginBase):
             # copy the logs with the status the worker is about to get
             workSpec.status = newStatus
             self._check_logs(workSpec, run_id, r, tmpLog)
+            if newStatus in _TERMINAL_STATUSES:
+                self._log_locations(workSpec, run_id, r, tmpLog)
             if newStatus in _TERMINAL_STATUSES and (workSpec.workAttributes or {}).get(gu.PUSH_JOBS_ATTR):
                 missing = self._extract_push_reports(workSpec, run_id, tmpLog)
                 if missing:

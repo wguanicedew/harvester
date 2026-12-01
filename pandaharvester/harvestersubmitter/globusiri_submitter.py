@@ -228,10 +228,12 @@ class GlobusIriSubmitter(PluginBase):
             elif workSpec.get_access_point():
                 worker_dir = workSpec.get_access_point()
                 os.makedirs(worker_dir, exist_ok=True)
-            # GlobusIRI names the downloaded stdout/stderr after the remote ones, <run_id>_std{out,err}.txt
-            local_stdout = os.path.join(worker_dir, f"{run_id}_stdout.txt") if worker_dir else None
-            local_stderr = os.path.join(worker_dir, f"{run_id}_stderr.txt") if worker_dir else None
-            local_runlog = os.path.join(worker_dir, f"{workSpec.workerID}_globusiri.log") if worker_dir else None
+            # the worker's logs: <run_id>.out, <run_id>.err and <run_id>.log (GlobusIRI's run log, written
+            # there directly). GlobusIRI downloads stdout/stderr named after the remote files,
+            # <run_id>_std{out,err}.txt; the monitor renames them when the worker ends
+            local_stdout = os.path.join(worker_dir, f"{run_id}.out") if worker_dir else None
+            local_stderr = os.path.join(worker_dir, f"{run_id}.err") if worker_dir else None
+            local_runlog = os.path.join(worker_dir, f"{run_id}.log") if worker_dir else None
             if self.logDir and self.logBaseURL:
                 gtag = self._log_url(local_stdout)
 
@@ -315,16 +317,26 @@ class GlobusIriSubmitter(PluginBase):
 
             run_dir = self.g.config.paths.run_dir(run_id)
             if worker_dir:
-                # the rendered job script, as the "jdl"
-                local_batch = os.path.join(worker_dir, f"{workSpec.workerID}_submit.sh")
+                # the rendered job script <run_id>.sh, next to <run_id>.out/.err/.log, and the
+                # "jdl" link <run_id>.jdl -> <run_id>.sh (relative, so the directory can move)
+                local_batch = os.path.join(worker_dir, f"{run_id}.sh")
+                local_jdl = os.path.join(worker_dir, f"{run_id}.jdl")
                 has_batch = gu.copy_file(str(run_dir / "executable_batch"), local_batch, tmpLog)
+                if has_batch:
+                    try:
+                        if os.path.lexists(local_jdl):
+                            os.remove(local_jdl)
+                        os.symlink(os.path.basename(local_batch), local_jdl)
+                    except OSError as e:
+                        tmpLog.warning(f"failed to link {local_jdl} to {local_batch}: {e}")
+                        local_jdl = local_batch
                 gu.make_readable(local_runlog)
                 if self.logDir and self.logBaseURL:
                     workSpec.set_log_file("stdout", self._log_url(local_stdout))
                     workSpec.set_log_file("stderr", self._log_url(local_stderr))
                     workSpec.set_log_file("batchlog", self._log_url(local_runlog))
                     if has_batch:
-                        workSpec.set_log_file("jdl", self._log_url(local_batch))
+                        workSpec.set_log_file("jdl", self._log_url(local_jdl))
 
             if plugin_status == "failed":
                 # e.g. token validation or upload failed; the run is kept for debugging

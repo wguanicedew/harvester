@@ -68,7 +68,9 @@ class GlobusIriMonitor(PluginBase):
             gu.copy_file(str(self.g.config.paths.run_dir(run_id) / "globusiri.log"), runlog, logger)
         if workspec.status not in _TERMINAL_STATUSES:
             return
-        # the https_stageout step downloads stdout/stderr, named after the remote files
+        # the https_stageout step downloads stdout/stderr named after the remote files
+        # (<run_id>_std{out,err}.txt); give them the worker's names (<run_id>.out/.err): renamed in
+        # the worker's directory, copied from the run directory
         sub = ((state.get("steps") or {}).get("upload") or {}).get("submission") or {}
         for remote_key, attr in (("stdout_path", gu.LOCAL_STDOUT_ATTR), ("stderr_path", gu.LOCAL_STDERR_ATTR)):
             remote, local = sub.get(remote_key), attrs.get(attr)
@@ -79,7 +81,17 @@ class GlobusIriMonitor(PluginBase):
                 continue
             for d in self._download_dirs(workspec, run_id):
                 src = os.path.join(d, os.path.basename(remote))
-                if src != local and gu.copy_file(src, local, logger):
+                if src == local or not os.path.isfile(src):
+                    continue
+                if os.path.dirname(src) == os.path.dirname(local):
+                    try:
+                        os.replace(src, local)
+                        gu.make_readable(local)
+                        logger.debug(f"renamed {src} to {local}")
+                        break
+                    except OSError as e:
+                        logger.warning(f"failed to rename {src} to {local}: {e}")
+                if gu.copy_file(src, local, logger):
                     logger.debug(f"copied {src} to {local}")
                     break
 

@@ -35,6 +35,9 @@ mysql = ['mysqlclient']
 atlasgrid = ['uWSGI >= 2.0.20', 'htcondor >= 10.3.0', 'mysqlclient >= 2.1.1']
 globusiri = ['globusiri[panda]']
 
+[project.scripts]
+globusiri-harvester = "pandaharvester.harvesterscripts.globusiri_harvester:main"
+
 [project.urls]
 Homepage = "https://github.com/PanDAWMS/panda-harvester/wiki"
 
@@ -47,6 +50,11 @@ directory = "dist"
 
 [tool.hatch.build.targets.wheel]
 packages = ["pandaharvester"]
+
+# GlobusIRI job files and templates, installed into WORK_DIRs by `globusiri-harvester init`
+[tool.hatch.build.targets.wheel.force-include]
+"examples/hpc/nersc/globusiri" = "pandaharvester/harvestermisc/globusiri_examples/nersc"
+"examples/hpc/alcf/globusiri" = "pandaharvester/harvestermisc/globusiri_examples/alcf"
 
 [tool.hatch.build.targets.wheel.shared-data]
 "templates/panda" = "etc/panda"

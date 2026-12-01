@@ -30,6 +30,49 @@ _SRC_EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "hpc"
 _TEMPLATE_KEYS = ("template_file", "script_file")
 
 
+def _read_env_file(path):
+    """KEY=VALUE lines of a systemd-style environment file (harvester's etc/sysconfig/panda_harvester_env)."""
+    env = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip().removeprefix("export ").strip()
+                env[key] = os.path.expandvars(val.strip().strip("\"'"))
+    except OSError:
+        pass
+    return env
+
+
+def _setup_harvester_env():
+    """Set up the environment harvester's services and harvester-admin get from
+    etc/sysconfig/panda_harvester_env: PANDA_HOME (harvester's config is in $PANDA_HOME/etc/panda)
+    and site-packages/pandacommon on the module path (harvester imports liveconfigparser,
+    pandalogger, ... from there). A console script installed by pip does not get it."""
+    import importlib.util
+
+    env_file = _read_env_file(os.path.join(sys.prefix, "etc", "sysconfig", "panda_harvester_env"))
+    if not os.environ.get("PANDA_HOME"):
+        home = env_file.get("PANDA_HOME")
+        if not home and os.path.isfile(os.path.join(sys.prefix, "etc", "panda", "panda_harvester.cfg")):
+            home = sys.prefix
+        if home:
+            os.environ["PANDA_HOME"] = home
+    paths = [p for p in env_file.get("PYTHONPATH", "").split(":") if p]
+    try:
+        spec = importlib.util.find_spec("pandacommon")
+    except (ImportError, ValueError):
+        spec = None
+    if spec and spec.submodule_search_locations:
+        paths += list(spec.submodule_search_locations)
+    for p in reversed(paths):
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(0, p)
+
+
 def _default_queue_config():
     """harvester's queue config file ([qconf] configFile), resolved as harvester does; None if unknown."""
     try:
@@ -232,6 +275,7 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="show what would be done")
     p.set_defaults(func=cmd_init)
     args = parser.parse_args(argv)
+    _setup_harvester_env()
     return args.func(args)
 
 

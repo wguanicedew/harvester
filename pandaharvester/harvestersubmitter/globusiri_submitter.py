@@ -297,6 +297,13 @@ class GlobusIriSubmitter(PluginBase):
             plugin_status = state.get("plugin_status")
             iri_job_id = ((state.get("steps") or {}).get("submit") or {}).get("job_id")
             tmpLog.debug(f"GlobusIRI run {run_id}: status={status} plugin_status={plugin_status} " f"step={state.get('current_step')} iri_job_id={iri_job_id}")
+            # the first pass stops at a step that failed with a transient error (retried by the monitor)
+            last_error = state.get("last_error")
+            if last_error:
+                tmpLog.warning(
+                    f"GlobusIRI run {run_id} step {last_error.get('step')} attempt {last_error.get('attempt')} failed, "
+                    f"will retry: {last_error.get('error')}"
+                )
 
             attrs = {gu.RUN_ID_ATTR: run_id, gu.SITE_ATTR: state.get("site")}
             if push_jobs:
@@ -330,6 +337,9 @@ class GlobusIriSubmitter(PluginBase):
                     except OSError as e:
                         tmpLog.warning(f"failed to link {local_jdl} to {local_batch}: {e}")
                         local_jdl = local_batch
+                # the run's resolved job file and its state (refreshed by the monitor), as
+                # <run_id>.job.yaml and <run_id>.state.json
+                gu.copy_run_files(run_dir, worker_dir, run_id, tmpLog, job=True)
                 gu.make_readable(local_runlog)
                 if self.logDir and self.logBaseURL:
                     workSpec.set_log_file("stdout", self._log_url(local_stdout))

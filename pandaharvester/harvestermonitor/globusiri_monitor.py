@@ -61,6 +61,12 @@ class GlobusIriMonitor(PluginBase):
         directly; make them readable for the web server, or copy them there if they went to the
         run directory."""
         attrs = workspec.workAttributes or {}
+        # keep <run_id>.state.json in the worker's directory up to date (and <run_id>.job.yaml,
+        # for workers submitted before the submitter copied it)
+        worker_dir = attrs.get(gu.LOCAL_DOWNLOAD_DIR_ATTR)
+        if worker_dir:
+            has_job = os.path.isfile(os.path.join(worker_dir, f"{run_id}.job.yaml"))
+            gu.copy_run_files(self.g.config.paths.run_dir(run_id), worker_dir, run_id, logger, job=not has_job)
         runlog = attrs.get(gu.LOCAL_RUNLOG_ATTR)
         if runlog and os.path.isfile(runlog):
             gu.make_readable(runlog)
@@ -196,9 +202,18 @@ class GlobusIriMonitor(PluginBase):
                 f"iri_state={mon.get('state')} -> workerStatus {newStatus}"
             )
 
+            # a step that failed with a transient error and is retried on the next passes
+            last_error = r.get("last_error")
+            if last_error and newStatus not in _TERMINAL_STATUSES:
+                tmpLog.warning(
+                    f"GlobusIRI run {run_id} step {last_error.get('step')} attempt {last_error.get('attempt')} failed, "
+                    f"will retry: {last_error.get('error')}"
+                )
+
             diag = ""
             if newStatus in (WorkSpec.ST_failed, WorkSpec.ST_cancelled):
                 diag = str(r.get("message") or r.get("last_error") or r.get("status") or "")
+                tmpLog.error(f"GlobusIRI run {run_id} {r.get('status')}: {diag}")
             elif r.get("status") not in (None, "active", "finished"):
                 # e.g. download_failed: the job finished but its logs could not be downloaded
                 diag = f"GlobusIRI run status {r.get('status')}"

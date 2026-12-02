@@ -277,6 +277,17 @@ def copy_file(src, dst, logger=None):
         return False
 
 
+def copy_run_files(run_dir, worker_dir, run_id, logger=None, job=False):
+    """Copy the GlobusIRI run's state.json (and, with job=True, its resolved job.yaml) into the
+    worker's directory as <run_id>.state.json and <run_id>.job.yaml. They hold paths and IDs,
+    no token values."""
+    if not run_dir or not worker_dir:
+        return
+    names = (("job.yaml", "job.yaml"), ("state.json", "state.json")) if job else (("state.json", "state.json"),)
+    for src_name, suffix in names:
+        copy_file(os.path.join(str(run_dir), src_name), os.path.join(worker_dir, f"{run_id}.{suffix}"), logger)
+
+
 def make_transfer_run_id(jobspec, direction, prefix=None):
     """Run ID of a job's E2E transfer: <prefix><harvester_id>-<PandaID>-<in|out>-<random>.
 

@@ -18,6 +18,10 @@ name: harvester-pull
 template_file: perlmutter_pull_template.sh
 
 template_vars:
+  # files (relative to the run dir) the job script packs into globusiri_outputs.tar.gz on exit,
+  # space separated; "" = no archive. With archive_outputs: true, list the same files as
+  # staging.https_stageout.files.
+  outputFiles: ""
   # site pilot wrapper; each rank copies it into <run dir>/rank_<N>/ and runs it there
   pilotWrapper: /global/cfs/cdirs/m2616/harvester_workdir/pilot_env/nersc_wrapper-wrapper-3.sh
 
@@ -34,6 +38,7 @@ resources:
 
 inputs: {}                      # harvester adds the PanDA token/key and the X509 proxy
 archive_inputs: false
+archive_outputs: true           # staging.https_stageout.files (listed in outputFiles too) come as one archive
 panda_auth_origin: atlas.pilot
 
 staging:

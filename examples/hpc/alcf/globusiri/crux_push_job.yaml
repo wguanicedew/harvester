@@ -23,7 +23,7 @@
 #
 # Harvester sets per worker (on top of this file): inputs, archive_inputs: true, archive_outputs: true,
 # staging.https_stageout.files, log and staging.https_stageout.local_dir (the worker's log
-# directory: the run log, stdout/stderr and the reports go there), template_vars (harvesterID, workerID, pandaQueueName, gtag,
+# directory: the run log, stdout/stderr and the reports go there), template_vars (harvesterID, workerID, pandaQueueName, gtag, outputFiles,
 # prodSourceLabel, mapType, submitMode=PUSH, jobsFile, nJobs, ...), and resources from the
 # queue config (nNode, nCorePerNode, nProcessPerNode, duration, ...). The submitter requires
 # as many ranks (n_node x n_process_per_node) as jobs per worker (nJobsPerWorker): one job per rank.
@@ -33,6 +33,9 @@ name: harvester-push
 template_file: crux_push_template.sh
 
 template_vars:
+  # files (relative to the run dir) the job script packs into globusiri_outputs.tar.gz on exit,
+  # space separated; "" = no archive. Harvester sets it to the reports when archive_outputs is on.
+  outputFiles: ""
   # pilot wrapper on Crux, used only if inputs.pilotWrapper is not found locally (that copy
   # must support HARVESTER_SUBMIT_MODE=PUSH, as alcf_wrapper-wrapper-3.sh here does)
   pilotWrapperPath: /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/pilot_env/harvester_HPC/alcf_wrapper-wrapper-3.sh

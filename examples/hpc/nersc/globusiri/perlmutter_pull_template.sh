@@ -58,6 +58,67 @@ if [ -n "$GLOBUSIRI_ARCHIVE" ]; then
 fi
 # ---- end input stage-in ----
 
+# ---- output stage-out: on exit, rank 0 packs the output files into globusiri_outputs.tar.gz ----
+# {{outputFiles}} (set by harvester with archive_outputs: true; "" = no archive) lists the
+# files, relative to the run dir; GlobusIRI downloads the archive and extracts them locally
+# (as it would download staging.https_stageout.files on their own). Because this template
+# mentions globusiri_outputs.tar.gz, GlobusIRI does not insert its own stage-out block.
+# Each rank marks .globusiri_ranks/<rank>.started now and <rank>.done on exit; rank 0 waits
+# until ranks 1 .. N-1 are done (N = $SLURM_NTASKS, else nNode x nProcessPerNode; at most
+# $GLOBUSIRI_STAGEOUT_TIMEOUT seconds, default 1800), then packs the files that exist. The EXIT trap keeps the script's exit code.
+GLOBUSIRI_OUT_FILES="{outputFiles}"
+if [ -n "$GLOBUSIRI_OUT_FILES" ]; then
+    GLOBUSIRI_OUT_RANK="${SLURM_PROCID-}"
+    [ -n "$GLOBUSIRI_OUT_RANK" ] || GLOBUSIRI_OUT_RANK="${PMIX_RANK-}"
+    [ -n "$GLOBUSIRI_OUT_RANK" ] || GLOBUSIRI_OUT_RANK="${PMI_RANK-}"
+    [ -n "$GLOBUSIRI_OUT_RANK" ] || GLOBUSIRI_OUT_RANK="${PALS_RANKID-}"
+    [ -n "$GLOBUSIRI_OUT_RANK" ] || GLOBUSIRI_OUT_RANK="${OMPI_COMM_WORLD_RANK-}"
+    [ -n "$GLOBUSIRI_OUT_RANK" ] || GLOBUSIRI_OUT_RANK=0
+    GLOBUSIRI_OUT_NRANKS="${SLURM_NTASKS-}"
+    [ -n "$GLOBUSIRI_OUT_NRANKS" ] || GLOBUSIRI_OUT_NRANKS=$(({nNode} * {nProcessPerNode}))
+    mkdir -p "{work_dir}/.globusiri_ranks"
+    touch "{work_dir}/.globusiri_ranks/$GLOBUSIRI_OUT_RANK.started"
+    trap 'GLOBUSIRI_OUT_RC=$?
+if [ "$GLOBUSIRI_OUT_RANK" != "0" ]; then
+    touch "{work_dir}/.globusiri_ranks/$GLOBUSIRI_OUT_RANK.done"
+    exit $GLOBUSIRI_OUT_RC
+fi
+GLOBUSIRI_OUT_WAITED=0
+while :; do
+    GLOBUSIRI_OUT_PENDING=0
+    GLOBUSIRI_OUT_R=1
+    while [ "$GLOBUSIRI_OUT_R" -lt "$GLOBUSIRI_OUT_NRANKS" ]; do
+        [ -e "{work_dir}/.globusiri_ranks/$GLOBUSIRI_OUT_R.done" ] || GLOBUSIRI_OUT_PENDING=$((GLOBUSIRI_OUT_PENDING + 1))
+        GLOBUSIRI_OUT_R=$((GLOBUSIRI_OUT_R + 1))
+    done
+    [ "$GLOBUSIRI_OUT_PENDING" -gt 0 ] || break
+    if [ "$GLOBUSIRI_OUT_WAITED" -ge "${GLOBUSIRI_STAGEOUT_TIMEOUT-1800}" ]; then
+        echo "[globusiri] rank 0: $GLOBUSIRI_OUT_PENDING rank(s) still running after $GLOBUSIRI_OUT_WAITED s; packing outputs anyway" >&2
+        break
+    fi
+    sleep 2
+    GLOBUSIRI_OUT_WAITED=$((GLOBUSIRI_OUT_WAITED + 2))
+done
+cd "{work_dir}" || exit $GLOBUSIRI_OUT_RC
+set --
+for GLOBUSIRI_OUT_F in $GLOBUSIRI_OUT_FILES; do
+    if [ -f "$GLOBUSIRI_OUT_F" ]; then
+        set -- "$@" "$GLOBUSIRI_OUT_F"
+    else
+        echo "[globusiri] output file $GLOBUSIRI_OUT_F not found; not packed" >&2
+    fi
+done
+echo "[globusiri] packing $# output file(s) into globusiri_outputs.tar.gz"
+if [ "$#" -gt 0 ]; then
+    tar -czf globusiri_outputs.tar.gz.tmp -- "$@"
+else
+    tar -czf globusiri_outputs.tar.gz.tmp -T /dev/null
+fi && mv -f globusiri_outputs.tar.gz.tmp globusiri_outputs.tar.gz \
+    || echo "[globusiri] failed to pack globusiri_outputs.tar.gz" >&2
+exit $GLOBUSIRI_OUT_RC' EXIT
+fi
+# ---- end output stage-out ----
+
 # ---- harvester and PanDA environment ----
 export PANDA_QUEUE={pandaQueueName}
 export PANDA_JSID=harvester-{harvesterID}

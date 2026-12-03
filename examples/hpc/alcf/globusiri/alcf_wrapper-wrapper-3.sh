@@ -262,6 +262,17 @@ chmod +x "$HARVESTER_WORKDIR/run_cmd.sh"
 # directly, so the mount fails with "Failed to initialize root file catalog (16 - file
 # catalog failure)". run.sh sets it to the ALCF proxy (override with CVMFSEXEC_HTTP_PROXY).
 CVMFSEXEC_HTTP_PROXY="${CVMFSEXEC_HTTP_PROXY:-http://proxy.alcf.anl.gov:3128}"
+# Optional, for debugging the CVMFS mount:
+#   CVMFSEXEC_CACHE_BASE  CVMFS cache directory (CVMFS_CACHE_BASE). Default: cvmfsexec's
+#                         dist/var/lib/cvmfs under $JOBTMP (on Lustre). A node-local directory
+#                         (e.g. /tmp/cvmfs_cache) rules out file locking problems on Lustre;
+#                         run.sh adds /<PBS job>/<rank> to it.
+#   CVMFSEXEC_DEBUG=1     write the cvmfs2 debug log (CVMFS_DEBUGLOG) next to its syslog.
+# run.sh copies the CVMFS logs (.cvmfsexec/log/: <repo>.log, debug.log) to
+# $HARVESTER_WORKDIR/cvmfsexec_logs/ before it removes $JOBTMP, and prints their tail when
+# the command fails.
+CVMFSEXEC_CACHE_BASE="${CVMFSEXEC_CACHE_BASE:-}"
+CVMFSEXEC_DEBUG="${CVMFSEXEC_DEBUG:-}"
 
 # run.sh mounts CVMFS via cvmfsexec, runs the pilot inside that mount, then
 # stops cvmfsexec and cleans up its installation in $JOBTMP on exit.
@@ -274,17 +285,39 @@ cat <<EOF3 > "$HARVESTER_WORKDIR/run.sh"
 jobtmp="$JOBTMP"
 export CVMFS_REPOS="$CVMFS_REPOS"
 cvmfs_http_proxy="$CVMFSEXEC_HTTP_PROXY"
+cvmfs_cache_base="$CVMFSEXEC_CACHE_BASE"
+[ -z "\$cvmfs_cache_base" ] || cvmfs_cache_base="\$cvmfs_cache_base/$PBS_JOBID/$WRAPPER_RANK"
+cvmfs_debug="$CVMFSEXEC_DEBUG"
+cvmfs_log_dir="$HARVESTER_WORKDIR/cvmfsexec_logs"
 
 mkdir -p "\$jobtmp"
 cp "$cvmfsexecExtra" "\$jobtmp/cvmfsexec"
 chmod +x "\$jobtmp/cvmfsexec"
 
 stop_cvmfsexec() {
+  rc=\$?
+  # keep the CVMFS logs: they say why a mount failed
+  if [ -d "\$jobtmp/.cvmfsexec/log" ]; then
+    mkdir -p "\$cvmfs_log_dir"
+    cp -f "\$jobtmp/.cvmfsexec/log/"* "\$cvmfs_log_dir/" 2>/dev/null
+    if [ "\$rc" -ne 0 ]; then
+      for f in "\$cvmfs_log_dir/"*.log; do
+        [ -f "\$f" ] || continue
+        echo "[run.sh] last lines of \$f:"
+        tail -n 30 "\$f"
+      done
+    fi
+  fi
   echo "[run.sh] Stopping CVMFSExec and cleaning up \$jobtmp"
   for repo in \$CVMFS_REPOS; do
     fusermount -u "\$jobtmp/.cvmfsexec/dist/cvmfs/\$repo" >/dev/null 2>&1
   done
   rm -rf "\$jobtmp"
+  if [ -n "\$cvmfs_cache_base" ]; then
+    rm -rf "\$cvmfs_cache_base"
+    rmdir "\$(dirname "\$cvmfs_cache_base")" 2>/dev/null
+  fi
+  exit \$rc
 }
 trap stop_cvmfsexec EXIT
 
@@ -296,10 +329,20 @@ if [ -n "\$tar_start" ]; then
   if tail -n+"\$tar_start" "\$jobtmp/cvmfsexec" | tar -xzmf - -C "\$jobtmp/.cvmfsexec"; then
     cvmfsexec_cmd="\$jobtmp/.cvmfsexec/cvmfsexec"
     default_local="\$jobtmp/.cvmfsexec/dist/etc/cvmfs/default.local"
+    touch "\$default_local"
     if [ -n "\$cvmfs_http_proxy" ]; then
-      touch "\$default_local"
       sed -i -e '/^CVMFS_HTTP_PROXY=/d' -e '/^CVMFS_PAC_URLS=/d' "\$default_local"
       echo "CVMFS_HTTP_PROXY=\"\$cvmfs_http_proxy\"" >> "\$default_local"
+    fi
+    if [ -n "\$cvmfs_cache_base" ]; then
+      mkdir -p "\$cvmfs_cache_base"
+      sed -i -e '/^CVMFS_CACHE_BASE=/d' "\$default_local"
+      echo "CVMFS_CACHE_BASE=\"\$cvmfs_cache_base\"" >> "\$default_local"
+    fi
+    if [ -n "\$cvmfs_debug" ] && [ "\$cvmfs_debug" != "0" ]; then
+      mkdir -p "\$jobtmp/.cvmfsexec/log"
+      sed -i -e '/^CVMFS_DEBUGLOG=/d' "\$default_local"
+      echo "CVMFS_DEBUGLOG=\"\$jobtmp/.cvmfsexec/log/debug.log\"" >> "\$default_local"
     fi
     echo "[run.sh] \$default_local:"
     cat "\$default_local"

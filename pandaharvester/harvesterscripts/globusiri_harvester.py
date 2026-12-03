@@ -8,9 +8,11 @@ init reads harvester's queue config and, for every GlobusIRI WORK_DIR in it
 
   * initializes the WORK_DIR as the plugins do at start (config/, tokens/, runs/, logs/, jobs/,
     templates/, ...; sites.yaml from harvester's template if none is configured), and
-  * installs the job files the queues use (globusiri_job) into <WORK_DIR>/jobs/, and the
-    template_file/script_file each job file names into <WORK_DIR>/templates/, from harvester's
-    GlobusIRI examples (examples/hpc/{nersc,alcf}/globusiri) or --source directories.
+  * installs the job files the queues use (globusiri_job) into <WORK_DIR>/jobs/, the
+    template_file/script_file each job file names into <WORK_DIR>/templates/, and the inputs it
+    names by a relative path (such as inputs.pilotWrapper: templates/alcf_wrapper-wrapper-3.sh)
+    at that path under <WORK_DIR>, from harvester's GlobusIRI examples
+    (examples/hpc/{nersc,alcf}/globusiri) or --source directories.
 
 Existing files are kept unless --force; absolute paths in the queue config are only checked.
 Run it as the user harvester runs as: GlobusIRI creates tokens/ with mode 0700.
@@ -131,12 +133,21 @@ def _find_source(name, sources):
 
 
 def _job_refs(job_file):
-    """template_file/script_file names in a job file (top level)."""
+    """Files a job file needs in the WORK_DIR: [(name, kind)] with kind "template" for
+    template_file/script_file (in <WORK_DIR>/templates/) and "input" for inputs given as a
+    relative path (relative to WORK_DIR, e.g. inputs.pilotWrapper: templates/alcf_wrapper-wrapper-3.sh).
+    Absolute inputs and ones with $variables or ~ are not installed."""
     import yaml
 
     with open(job_file) as f:
         data = yaml.safe_load(f) or {}
-    return [data[k] for k in _TEMPLATE_KEYS if isinstance(data.get(k), str) and data.get(k)]
+    refs = [(data[k], "template") for k in _TEMPLATE_KEYS if isinstance(data.get(k), str) and data.get(k)]
+    inputs = data.get("inputs") or {}
+    if isinstance(inputs, dict):
+        for value in inputs.values():
+            if isinstance(value, str) and value and not value.startswith(("/", "~", "$")) and ".." not in Path(value).parts:
+                refs.append((value, "input"))
+    return refs
 
 
 class Installer:
@@ -186,8 +197,11 @@ class Installer:
             self.errors.append(f"cannot read job file {job_path}: {type(e).__name__}: {e}")
             print(f"  ERROR    {self.errors[-1]}")
             return
-        for ref in refs:
-            self._install(ref, paths.templates_dir, "template")
+        for ref, kind in refs:
+            if kind == "template":
+                self._install(ref, paths.templates_dir, "template")
+            else:
+                self._install(ref, paths.root, "input")
 
 
 def cmd_init(args):

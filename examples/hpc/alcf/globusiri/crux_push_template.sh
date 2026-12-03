@@ -161,6 +161,11 @@ else
 fi
 echo "[globusiri] rank $PALS_RANKID: pilot wrapper $PILOT_WRAPPER"
 export HARVESTER_SUBMIT_MODE=PUSH
+# an old wrapper without PUSH mode would start a PULL pilot in <job dir>/$PBS_JOBID/<rank>
+if ! grep -q HARVESTER_SUBMIT_MODE "$PILOT_WRAPPER" 2>/dev/null; then
+    echo "[globusiri] rank $PALS_RANKID: pilot wrapper $PILOT_WRAPPER does not support HARVESTER_SUBMIT_MODE=PUSH" >&2
+    exit 1
+fi
 
 # ---- rank of this process ----
 GLOBUSIRI_RANK="$SLURM_PROCID"

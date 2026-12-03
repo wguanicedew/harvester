@@ -256,12 +256,24 @@ $cmd
 EOF4
 chmod +x "$HARVESTER_WORKDIR/run_cmd.sh"
 
+# CVMFS proxy for cvmfs2. cvmfs2 does not read http_proxy; it reads CVMFS_HTTP_PROXY from
+# dist/etc/cvmfs/default.local, which in the cvmfsexec build is "auto;DIRECT" (WPAD lookup,
+# then direct). Crux compute nodes reach neither the WPAD servers nor the Stratum-1s
+# directly, so the mount fails with "Failed to initialize root file catalog (16 - file
+# catalog failure)". run.sh sets it to the ALCF proxy (override with CVMFSEXEC_HTTP_PROXY).
+CVMFSEXEC_HTTP_PROXY="${CVMFSEXEC_HTTP_PROXY:-http://proxy.alcf.anl.gov:3128}"
+
 # run.sh mounts CVMFS via cvmfsexec, runs the pilot inside that mount, then
 # stops cvmfsexec and cleans up its installation in $JOBTMP on exit.
+# The self-extracting cvmfsexec ($cvmfsexecExtra, made by `makedist -o`) is a stub that
+# extracts the tarball after its __TAR_BELOW__ line into .cvmfsexec/ and runs
+# .cvmfsexec/cvmfsexec. run.sh does the extraction itself, sets CVMFS_HTTP_PROXY in
+# .cvmfsexec/dist/etc/cvmfs/default.local, then runs .cvmfsexec/cvmfsexec.
 cat <<EOF3 > "$HARVESTER_WORKDIR/run.sh"
 #!/bin/bash
 jobtmp="$JOBTMP"
 export CVMFS_REPOS="$CVMFS_REPOS"
+cvmfs_http_proxy="$CVMFSEXEC_HTTP_PROXY"
 
 mkdir -p "\$jobtmp"
 cp "$cvmfsexecExtra" "\$jobtmp/cvmfsexec"
@@ -276,7 +288,29 @@ stop_cvmfsexec() {
 }
 trap stop_cvmfsexec EXIT
 
-"\$jobtmp/cvmfsexec" \$CVMFS_REPOS -- /bin/bash "$HARVESTER_WORKDIR/run_cmd.sh"
+cvmfsexec_cmd="\$jobtmp/cvmfsexec"
+tar_start=\$(awk '/^__TAR_BELOW__/ {print NR + 1; exit 0; }' "\$jobtmp/cvmfsexec")
+if [ -n "\$tar_start" ]; then
+  rm -rf "\$jobtmp/.cvmfsexec"
+  mkdir -p "\$jobtmp/.cvmfsexec"
+  if tail -n+"\$tar_start" "\$jobtmp/cvmfsexec" | tar -xzmf - -C "\$jobtmp/.cvmfsexec"; then
+    cvmfsexec_cmd="\$jobtmp/.cvmfsexec/cvmfsexec"
+    default_local="\$jobtmp/.cvmfsexec/dist/etc/cvmfs/default.local"
+    if [ -n "\$cvmfs_http_proxy" ]; then
+      touch "\$default_local"
+      sed -i -e '/^CVMFS_HTTP_PROXY=/d' -e '/^CVMFS_PAC_URLS=/d' "\$default_local"
+      echo "CVMFS_HTTP_PROXY=\"\$cvmfs_http_proxy\"" >> "\$default_local"
+    fi
+    echo "[run.sh] \$default_local:"
+    cat "\$default_local"
+  else
+    echo "[run.sh] WARNING: failed to extract \$jobtmp/cvmfsexec; running it as is (CVMFS proxy not set)" >&2
+  fi
+else
+  echo "[run.sh] WARNING: \$jobtmp/cvmfsexec is not self-extracting; running it as is (CVMFS proxy not set)" >&2
+fi
+
+"\$cvmfsexec_cmd" \$CVMFS_REPOS -- /bin/bash "$HARVESTER_WORKDIR/run_cmd.sh"
 EOF3
 
 chmod +x "$HARVESTER_WORKDIR/run.sh"

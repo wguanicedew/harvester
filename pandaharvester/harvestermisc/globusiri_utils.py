@@ -299,6 +299,94 @@ def make_transfer_run_id(jobspec, direction, prefix=None):
     return re.sub(r"[^A-Za-z0-9_.-]", "_", raw)
 
 
+# bulk transfers: files of several jobs wait in a pending group until a bulk is full or old enough
+DEFAULT_MAX_FILES_PER_BULK = 10
+DEFAULT_BULK_MAX_WAIT = 300  # seconds
+PENDING_GROUP_STATUS = "pending"
+BULK_LOCK_INTERVAL = 120  # seconds
+
+
+def pending_group_id(direction, queue_name):
+    """groupID of the files waiting for a bulk transfer of a queue: globusiri-pending-<in|out>-<queue>."""
+    tag = "in" if direction == "stagein" else "out"
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", f"globusiri-pending-{tag}-{queue_name}")
+
+
+def make_bulk_run_id(direction, prefix=None):
+    """Run ID of a bulk E2E transfer: <prefix><harvester_id>-bulk-<in|out>-<random>."""
+    if prefix is None:
+        prefix = "harvester-"
+    tag = "in" if direction == "stagein" else "out"
+    raw = f"{prefix}{harvester_config.master.harvester_id}-bulk-{tag}-{uuid.uuid4().hex[:8]}"
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", raw)
+
+
+def submit_pending_bulks(db, pending_id, direction, max_files, max_wait, make_line, submit, logger, prefix=None):
+    """Submit the files waiting in the pending group pending_id (files of any job of the queue)
+    as bulk transfer runs of at most max_files files each. Full bulks are submitted at once; the
+    remaining files are submitted when the oldest of them has waited max_wait seconds.
+
+    make_line(fileSpec) returns the file's manifest line; submit(run_id, lines) submits the run and
+    returns its state dict. The files of a submitted bulk get groupID=<run_id> and groupStatus
+    active (or failed). A file needed by several jobs is transferred once (harvester sets groups
+    by LFN). Returns a message for the caller's log."""
+    _, errors = import_globusiri()
+    if not db.get_object_lock(pending_id, lock_interval=BULK_LOCK_INTERVAL):
+        return "another thread is submitting the pending bulk"
+    try:
+        file_specs = db.get_files_with_group_id(pending_id)
+        if not file_specs:
+            return "no files pending"
+        by_lfn = {}
+        for f in file_specs:
+            by_lfn.setdefault(f.lfn, f)
+        specs = sorted(by_lfn.values(), key=lambda f: (f.groupUpdateTime or core_utils.naive_utcnow(), f.lfn))
+        times = [f.groupUpdateTime for f in specs if f.groupUpdateTime]
+        oldest = min(times) if times else None
+        waited = (core_utils.naive_utcnow() - oldest).total_seconds() if oldest else 0
+        chunks = [specs[i : i + max_files] for i in range(0, len(specs), max_files)]
+        if waited < max_wait:
+            chunks = [c for c in chunks if len(c) >= max_files]
+        if not chunks:
+            return f"{len(specs)} files pending (< {max_files} per bulk), oldest waited {int(waited)}s < {int(max_wait)}s"
+        msgs = []
+        for chunk in chunks:
+            run_id = make_bulk_run_id(direction, prefix)
+            pandaids = sorted({str(f.PandaID) for f in chunk})
+            try:
+                lines = [make_line(f) for f in chunk]
+            except (ValueError, KeyError) as exc:
+                logger.error(f"bulk {run_id}: {exc}; failing its {len(chunk)} files (PandaIDs {pandaids})")
+                db.set_file_group(chunk, run_id, "failed")
+                msgs.append(f"bulk {run_id} failed: {exc}")
+                continue
+            try:
+                state = submit(run_id, lines)
+            except errors.ConfigError as exc:
+                logger.error(f"bulk {run_id}: configuration error: {exc}; failing its {len(chunk)} files (PandaIDs {pandaids})")
+                db.set_file_group(chunk, run_id, "failed")
+                msgs.append(f"bulk {run_id} failed: {exc}")
+                continue
+            except Exception as exc:
+                # e.g. the index database is unreachable: the files stay pending, retried later
+                logger.error(f"bulk {run_id} submission failed: {type(exc).__name__}: {exc}; files stay pending")
+                msgs.append(f"bulk submission failed: {exc}")
+                break
+            failed = state.get("plugin_status") in ("failed", "cancelled")
+            db.set_file_group(chunk, run_id, "failed" if failed else "active")
+            if failed:
+                msg = f"bulk {run_id} {state.get('status')}: {state.get('message') or state.get('last_error')}"
+                logger.error(msg)
+            else:
+                e2e = (state.get("steps") or {}).get(f"e2e_{direction}") or {}
+                msg = f"submitted bulk {run_id} with {len(chunk)} files of PandaIDs {pandaids}: status={state.get('status')} task_ids={e2e.get('task_ids')}"
+                logger.debug(msg)
+            msgs.append(msg)
+        return "; ".join(msgs)
+    finally:
+        db.release_object_lock(pending_id)
+
+
 def check_transfer_runs(g, run_ids, logger):
     """One monitor pass over E2E transfer runs.
 

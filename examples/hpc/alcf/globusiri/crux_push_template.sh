@@ -122,6 +122,16 @@ export PILOT_PY={pilotPy}
 export PILOT_USER={pilotUser}
 export PILOT_JOB_LABEL={prodSourceLabel}
 export PILOT_EXTRA_ARGS="{pilotExtraArgs}"
+# pilot wrapper (alcf_wrapper-wrapper-3.sh: CVMFSExec + container), copied into each job's
+# directory; in PUSH mode it runs the pilot in harvester PUSH mode in that directory.
+# The copy from the input archive (inputs.pilotWrapper), else the one on Crux.
+if [ -n "{pilotWrapper}" ] && [ -f "{work_dir}/{pilotWrapper}" ]; then
+    export PILOT_WRAPPER="{work_dir}/{pilotWrapper}"
+else
+    export PILOT_WRAPPER="{pilotWrapperPath}"
+fi
+echo "[globusiri] rank $PALS_RANKID: pilot wrapper $PILOT_WRAPPER"
+export HARVESTER_SUBMIT_MODE=PUSH
 
 # ---- rank of this process ----
 GLOBUSIRI_RANK="$SLURM_PROCID"
@@ -162,11 +172,11 @@ while read -r PANDAID; do
             done < globusiri_input_links.txt
         fi
         echo "[$(date -u '+%m-%d-%y %H:%M:%S %Z')] rank $GLOBUSIRI_RANK/$GLOBUSIRI_NRANKS: PanDA job $PANDAID in $HARVESTER_WORKDIR"
-        # ---- the pilot, in harvester PUSH mode (site specific) ----
-        # Any launcher works if it runs pilot.py from $HARVESTER_WORKDIR with
+        # ---- the pilot, in harvester PUSH mode, through the site pilot wrapper ----
+        # The wrapper runs pilot.py from $HARVESTER_WORKDIR with
         #   --harvester-submit-mode PUSH --harvester-workdir $HARVESTER_WORKDIR
-        python3 "$PILOT_PY" -q "$PANDA_QUEUE" -j "$PILOT_JOB_LABEL" --pilot-user "$PILOT_USER" -w generic \
-            --harvester-submit-mode PUSH --harvester-workdir "$HARVESTER_WORKDIR" $PILOT_EXTRA_ARGS \
+        cp "$PILOT_WRAPPER" "$HARVESTER_WORKDIR/wrapper-wrapper-3.sh"
+        /bin/bash ./wrapper-wrapper-3.sh "$PANDA_QUEUE" "$HARVESTER_WORKDIR" \
             < /dev/null 2>&1 | sed -e "s/^/pilot_$GLOBUSIRI_RANK-$PANDAID: /"
         JOB_RC=$?
         echo "$JOB_RC" > globusiri_pilot_exit_code

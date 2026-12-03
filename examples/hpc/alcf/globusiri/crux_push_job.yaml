@@ -1,7 +1,8 @@
 # GlobusIRI job file for harvester PUSH mode on ALCF Crux: harvester has the jobs, the
 # ranks run them with push-mode pilots. Used by GlobusIriSubmitter (queue config:
 # globusiri_job). Copy it to <WORK_DIR>/jobs/ and crux_push_template.sh to
-# <WORK_DIR>/templates/ (or give absolute paths).
+# <WORK_DIR>/templates/ (or give absolute paths), and alcf_wrapper-wrapper-3.sh to
+# <WORK_DIR>/templates/ too: it is uploaded with each worker (inputs.pilotWrapper).
 #
 # The flow, per worker:
 #   1. GlobusIriPreparator stages each job's inputs in with a GlobusIRI E2E transfer (bulk
@@ -10,7 +11,8 @@
 #      of staged-in inputs into the input archive as <PandaID>/..., plus globusiri_jobs.txt
 #      (the PandaIDs). It also asks GlobusIRI to download outputs/<PandaID>_report.tar.gz.
 #   3. The job script: rank 0 extracts the archive; rank r runs the jobs on lines r, r+N, ...
-#      of globusiri_jobs.txt, each with a push-mode pilot in <run dir>/<PandaID>/, and packs the
+#      of globusiri_jobs.txt, each with a push-mode pilot (started by alcf_wrapper-wrapper-3.sh,
+#      in CVMFSExec and the el9 container) in <run dir>/<PandaID>/, and packs the
 #      pilot's worker_attributes.json, jobReport.json, event_status.dump.json into
 #      outputs/<PandaID>_report.tar.gz.
 #   4. GlobusIriMonitor: when the run is done (job ended and reports downloaded), extracts the
@@ -30,6 +32,9 @@ name: harvester-push
 template_file: crux_push_template.sh
 
 template_vars:
+  # pilot wrapper on Crux, used only if inputs.pilotWrapper is not found locally (that copy
+  # must support HARVESTER_SUBMIT_MODE=PUSH, as alcf_wrapper-wrapper-3.sh here does)
+  pilotWrapperPath: /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/pilot_env/harvester_HPC/alcf_wrapper-wrapper-3.sh
   pilotPy: /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/pilot_env/pilot3-3.14.4.19/pilot.py
   pilotUser: ATLAS
   pilotExtraArgs: ""            # more pilot.py arguments, e.g. "--allow-same-user false"
@@ -46,7 +51,11 @@ resources:
     filesystems: home:eagle
     place: scatter
 
-inputs: {}                      # harvester adds the jobs' files and the PanDA token/proxy
+inputs:                         # harvester adds the jobs' files and the PanDA token/proxy
+  # site pilot wrapper (alcf_wrapper-wrapper-3.sh in this directory; relative to WORK_DIR),
+  # put into the input archive as <run dir>/pilotWrapper; each rank copies it into
+  # <run dir>/<PandaID>/ and runs it there in PUSH mode
+  pilotWrapper: templates/alcf_wrapper-wrapper-3.sh
 archive_inputs: true            # one archive; rank 0 extracts it, the other ranks wait
 panda_auth_origin: atlas.pilot
 

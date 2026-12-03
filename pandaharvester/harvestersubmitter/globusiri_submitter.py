@@ -348,6 +348,11 @@ class GlobusIriSubmitter(PluginBase):
                     if has_batch:
                         workSpec.set_log_file("jdl", self._log_url(local_jdl))
 
+            tmpLog.debug(
+                f"GlobusIRI run {run_id} job file: {run_dir / 'job.yaml'}"
+                + (f" (copy: {os.path.join(worker_dir, run_id + '.job.yaml')})" if worker_dir else "")
+            )
+
             if plugin_status == "failed":
                 # e.g. token validation or upload failed; the run is kept for debugging
                 err = f"GlobusIRI run {run_id} failed at submission: {state.get('message') or state.get('last_error')}"

@@ -118,8 +118,16 @@ export cvmfsexecExtra=/lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/software/h
 export localScratchBase=/lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/cvmfsexec_cache/
 export HARVESTER_MAPTYPE=NoJob
 export Local_Pilot={pilotPy}
-# pilot wrapper, copied into each rank's directory
-export PILOT_WRAPPER={pilotWrapper}
+# pilot wrapper (alcf_wrapper-wrapper-3.sh: CVMFSExec + container), copied into each rank's
+# directory; in PULL mode it runs a pilot that gets its job from PanDA.
+# The copy uploaded next to this script (inputs.pilotWrapper), else the one on Crux.
+if [ -n "{pilotWrapper}" ] && [ -f "{work_dir}/{pilotWrapper}" ]; then
+    export PILOT_WRAPPER="{work_dir}/{pilotWrapper}"
+else
+    export PILOT_WRAPPER="{pilotWrapperPath}"
+fi
+echo "[globusiri] rank $PALS_RANKID: pilot wrapper $PILOT_WRAPPER"
+export HARVESTER_SUBMIT_MODE=PULL
 
 # ---- rank of this process ----
 GLOBUSIRI_RANK="$SLURM_PROCID"

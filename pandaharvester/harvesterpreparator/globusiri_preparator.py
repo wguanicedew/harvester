@@ -1,3 +1,7 @@
+import json
+import os
+import time
+
 from pandaharvester.harvestercore import core_utils
 from pandaharvester.harvestercore.plugin_base import PluginBase
 from pandaharvester.harvestermisc import globusiri_utils as gu
@@ -8,16 +12,29 @@ _logger = core_utils.setup_logger("globusiri_preparator")
 
 # preparator using GlobusIRI E2E transfers (Globus Transfer: storage endpoint -> HPC)
 class GlobusIriPreparator(PluginBase):
-    """Stage a job's input files in to the HPC with a tracked GlobusIRI E2E transfer.
+    """Stage input files in to the HPC with tracked GlobusIRI E2E transfers, in bulks.
 
-    The input files of a job are written to a bulk manifest (<WORK_DIR>/manifests/<run_id>.txt,
-    "SRC DST" lines) that goes in one tracked transfer run (``GlobusIRI.e2e_submit(site,
-    "stagein", manifest=...)``; GlobusIRI splits it into Globus tasks of e2e.max_files_per_task).
+    Bulk transfers: trigger_preparation puts a job's input files into the queue's pending group
+    (groupID globusiri-pending-in-<queue>). check_stage_in_status submits the pending files of all
+    jobs of the queue as bulks of at most ``max_files_per_bulk`` files (default 10); a bulk may hold
+    files of several jobs. Full bulks are submitted at once, the rest when the oldest pending file
+    has waited ``bulk_max_wait`` seconds (default 300). Each bulk is one tracked transfer run
+    (``GlobusIRI.e2e_submit(site, "stagein", manifest=...)``) with a manifest
+    (<WORK_DIR>/manifests/<run_id>.txt, "SRC DST" lines; GlobusIRI splits it into Globus tasks of
+    e2e.max_files_per_task); its run_id (<prefix><harvester_id>-bulk-in-<random>) becomes the
+    files' groupID. A file needed by several jobs is transferred once. If a bulk fails, the jobs
+    of all its files fail their stage-in.
+
+    Files staged in once are not transferred again: when a stage-in run finishes, each of its
+    files is recorded in <WORK_DIR>/staged/<site>/<scope>/<lfn>.json. A later job (e.g. the retry
+    of a failed job) that needs a recorded file uses it as it is, without a transfer, unless the
+    record is older than ``staged_max_age``.
+
     Each file is read from its Rucio deterministic path under ``src_path`` (default: the site's
     ``e2e.stagein.src_path``) on ``e2e.stagein.src_endpoint`` and written to its Rucio
     deterministic path under the site's ``e2e.base_path`` (an HPC mount path), which is also the
-    path the job gets (resolve_input_paths). The run_id is the transfer ID of the file group.
-    Files that already exist on the HPC are skipped by Globus (e2e.sync_level).
+    path the job gets (resolve_input_paths). Files that already exist on the HPC are skipped by
+    Globus (e2e.sync_level).
 
     Queue config parameters:
       globusiri_site         site in sites.yaml (required)
@@ -26,7 +43,12 @@ class GlobusIriPreparator(PluginBase):
       globusiri_validate     validate the e2e token in each transfer run (default: false;
                              GlobusIriCredManager validates and refreshes it periodically)
       globusiri_max_attempts transient failures allowed per step (default: GlobusIRI's)
-      globusiri_run_id_prefix  run_id = <prefix><harvester_id>-<PandaID>-in-<random> (default: "harvester-")
+      globusiri_run_id_prefix  run_id prefix (default: "harvester-")
+      max_files_per_bulk     files per bulk transfer run (default: 10)
+      bulk_max_wait          seconds a file waits for a full bulk before a partial one is
+                             submitted (default: 300)
+      staged_max_age         seconds a record of a staged-in file is trusted; 0: always
+                             (default: 0). Delete the records of files removed from the HPC
       src_endpoint           storage endpoint label in e2e.endpoints (default: the site's)
       src_path               storage Rucio base path (default: the site's e2e.stagein.src_path)
       sync_level             Globus sync level (default: e2e.sync_level)
@@ -45,6 +67,10 @@ class GlobusIriPreparator(PluginBase):
         self.src_endpoint = kwarg.get("src_endpoint")
         self.src_path = kwarg.get("src_path")
         self.sync_level = kwarg.get("sync_level")
+        self.max_files_per_bulk = max(1, int(kwarg.get("max_files_per_bulk") or gu.DEFAULT_MAX_FILES_PER_BULK))
+        self.bulk_max_wait = float(kwarg.get("bulk_max_wait", gu.DEFAULT_BULK_MAX_WAIT))
+        self.staged_max_age = float(kwarg.get("staged_max_age") or 0)
+        self.pending_id = gu.pending_group_id("stagein", getattr(self, "queueName", None) or self.globusiri_site)
         gu.import_globusiri()
         self.g = gu.get_globusiri(self.globusiri_work_dir, self.globusiri_config)
 
@@ -64,63 +90,100 @@ class GlobusIriPreparator(PluginBase):
             raise ValueError(f"no src_path in the queue config or sites.{self.globusiri_site}.e2e.stagein")
         return rucio_path(src_path, scope, lfn)
 
-    # trigger preparation
-    def trigger_preparation(self, jobspec):
-        _, errors = gu.import_globusiri()
-        tmpLog = self.make_logger(_logger, f"PandaID={jobspec.PandaID}", method_name="trigger_preparation")
-        inFiles = jobspec.get_input_file_attributes(skip_ready=True)
-        if not inFiles:
-            tmpLog.debug("no input files to stage in")
-            return True, ""
-        run_id = gu.make_transfer_run_id(jobspec, "stagein", self.globusiri_run_id_prefix)
-        lfns, lines = [], []
-        try:
-            for lfn, attrs in inFiles.items():
-                scope = attrs.get("scope")
-                if not scope:
-                    raise ValueError(f"input file {lfn} has no scope")
-                lfns.append(lfn)
-                lines.append(f"{self._src_path(scope, lfn)} {self._hpc_path(scope, lfn)}")
-            manifest = gu.write_manifest(self.g, run_id, lines)
-        except (ValueError, errors.ConfigError) as e:
-            tmpLog.error(str(e))
-            return False, str(e)
-        except OSError as e:
-            err = f"failed to write the stage-in manifest: {e}"
-            tmpLog.error(err)
-            return None, err
+    def _manifest_line(self, fileSpec):
+        if not fileSpec.scope:
+            raise ValueError(f"input file {fileSpec.lfn} has no scope")
+        return f"{self._src_path(fileSpec.scope, fileSpec.lfn)} {self._hpc_path(fileSpec.scope, fileSpec.lfn)}"
 
+    def _submit_bulk(self, run_id, lines):
+        manifest = gu.write_manifest(self.g, run_id, lines)
         kwargs = {"manifest": manifest, "endpoint": self.src_endpoint, "sync_level": self.sync_level, "run_id": run_id,
                   "validate": bool(self.globusiri_validate)}
         if self.globusiri_max_attempts:
             kwargs["max_attempts"] = int(self.globusiri_max_attempts)
-        tmpLog.debug(f"submitting GlobusIRI stage-in run {run_id} for {len(lines)} files with manifest {manifest}")
-        try:
-            state = self.g.e2e_submit(self.globusiri_site, "stagein", **kwargs)
-        except errors.ConfigError as e:
-            err = f"GlobusIRI stage-in configuration error: {e}"
-            tmpLog.error(err)
-            return False, err
-        except Exception as e:
-            # e.g. the index database is unreachable; harvester retries later
-            err = f"GlobusIRI stage-in submission failed: {type(e).__name__}: {e}"
-            tmpLog.error(err)
-            return None, err
+        return self.g.e2e_submit(self.globusiri_site, "stagein", **kwargs)
 
-        jobspec.set_groups_to_files({run_id: {"lfns": lfns, "groupStatus": "active"}})
-        if state.get("plugin_status") in ("failed", "cancelled"):
-            err = f"GlobusIRI stage-in run {run_id} {state.get('status')}: {state.get('message') or state.get('last_error')}"
-            tmpLog.error(err)
-            jobspec.update_group_status_in_files(run_id, "failed")
-            return False, err
-        e2e = (state.get("steps") or {}).get("e2e_stagein") or {}
-        tmpLog.debug(f"GlobusIRI stage-in run {run_id}: status={state.get('status')} task_ids={e2e.get('task_ids')}")
+    def _staged_record(self, scope, lfn):
+        """Path of the record of a file staged in to the site: <WORK_DIR>/staged/<site>/<scope>/<lfn>.json."""
+        safe = lambda x: x.replace("/", "_")
+        return os.path.join(str(self.g.config.paths.root), "staged", safe(self.globusiri_site), safe(scope), f"{safe(lfn)}.json")
+
+    def _is_staged(self, scope, lfn):
+        """True if the file was staged in by an earlier transfer run (and the record is not too old)."""
+        path = self._staged_record(scope, lfn)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return False
+        return not self.staged_max_age or time.time() - mtime < self.staged_max_age
+
+    def _record_staged(self, jobspec, run_id, logger):
+        """Record the job's files moved by the finished stage-in run run_id."""
+        for fileSpec in jobspec.inFiles:
+            if fileSpec.groupID != run_id or not fileSpec.scope:
+                continue
+            path = self._staged_record(fileSpec.scope, fileSpec.lfn)
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                tmp = f"{path}.{os.getpid()}.tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"scope": fileSpec.scope, "lfn": fileSpec.lfn, "path": self._hpc_path(fileSpec.scope, fileSpec.lfn),
+                               "run_id": run_id, "PandaID": jobspec.PandaID, "time": time.time()}, f)
+                os.replace(tmp, path)
+            except (OSError, ValueError) as e:
+                logger.warning(f"failed to record staged-in file {fileSpec.scope}:{fileSpec.lfn}: {e}")
+
+    # trigger preparation: add the job's input files to the queue's pending bulk
+    def trigger_preparation(self, jobspec):
+        _, errors = gu.import_globusiri()
+        tmpLog = self.make_logger(_logger, f"PandaID={jobspec.PandaID}", method_name="trigger_preparation")
+        inFiles = jobspec.get_input_file_attributes(skip_ready=True)
+        groups = {f.lfn: f.groupStatus for f in jobspec.inFiles if f.groupID}
+        lfns, reused = [], []
+        try:
+            for lfn, attrs in inFiles.items():
+                # already pending or in a transfer that is still being checked
+                if groups.get(lfn) in (gu.PENDING_GROUP_STATUS, "active"):
+                    continue
+                scope = attrs.get("scope")
+                if not scope:
+                    raise ValueError(f"input file {lfn} has no scope")
+                # fail early on a bad site configuration
+                self._src_path(scope, lfn)
+                self._hpc_path(scope, lfn)
+                # staged in by an earlier job (e.g. the job this one retries): no transfer
+                if self._is_staged(scope, lfn):
+                    reused.append(lfn)
+                    continue
+                lfns.append(lfn)
+        except (ValueError, errors.ConfigError) as e:
+            tmpLog.error(str(e))
+            return False, str(e)
+        if reused:
+            tmpLog.debug(f"{len(reused)} input files already staged in, not transferred again: {reused}")
+        if not lfns:
+            tmpLog.debug("no input files to stage in")
+            return True, ""
+        jobspec.set_groups_to_files({self.pending_id: {"lfns": lfns, "groupStatus": gu.PENDING_GROUP_STATUS}})
+        tmpLog.debug(f"{len(lfns)} input files wait for a bulk transfer in {self.pending_id}")
         return True, ""
 
     # check status
     def check_stage_in_status(self, jobspec):
         tmpLog = self.make_logger(_logger, f"PandaID={jobspec.PandaID}", method_name="check_stage_in_status")
         groups = jobspec.get_groups_of_input_files(skip_ready=True)
+        if self.pending_id in groups:
+            # submit the pending bulks of the queue (files of this and other jobs)
+            msg = gu.submit_pending_bulks(
+                self.dbInterface, self.pending_id, "stagein", self.max_files_per_bulk, self.bulk_max_wait,
+                self._manifest_line, self._submit_bulk, tmpLog, self.globusiri_run_id_prefix,
+            )
+            # the files may now be in a bulk (also one submitted by another thread)
+            self.dbInterface.refresh_file_group_info(jobspec)
+            groups = jobspec.get_groups_of_input_files(skip_ready=True)
+            if self.pending_id in groups:
+                tmpLog.debug(f"waiting for a bulk transfer: {msg}")
+                return None, f"waiting for a bulk transfer: {msg}"
         run_ids = [gid for gid, info in groups.items() if gid and info.get("groupStatus") == "active"]
         if not run_ids:
             if any(info.get("groupStatus") == "failed" for info in groups.values()):
@@ -133,6 +196,7 @@ class GlobusIriPreparator(PluginBase):
         for run_id, (code, diag) in results.items():
             if code is True:
                 tmpLog.debug(f"GlobusIRI stage-in run {run_id} done")
+                self._record_staged(jobspec, run_id, tmpLog)
                 jobspec.update_group_status_in_files(run_id, "done")
             elif code is False:
                 tmpLog.error(diag)
@@ -147,6 +211,8 @@ class GlobusIriPreparator(PluginBase):
             return False, "; ".join(diags)
         if pending:
             return None, "; ".join(diags)
+        if any(info.get("groupStatus") == "failed" for info in groups.values()):
+            return False, "GlobusIRI stage-in failed"
         return True, ""
 
     # resolve input file paths

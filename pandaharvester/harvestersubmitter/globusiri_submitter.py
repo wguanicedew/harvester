@@ -38,8 +38,11 @@ class GlobusIriSubmitter(PluginBase):
       input files go into the GlobusIRI input archive as <PandaID>/..., with globusiri_jobs.txt
       listing the PandaIDs. The job script (*_push_job.yaml) extracts the archive and gives the
       jobs to the ranks; each rank runs the pilot in push mode in <run dir>/<PandaID> and packs
-      the pilot's files for harvester into outputs/<PandaID>_report.tar.gz, which GlobusIRI
-      downloads after the job. GlobusIriMonitor extracts them into the jobs' access points, and
+      the pilot's files for harvester into outputs/<PandaID>_report.tar.gz. With GlobusIRI's
+      archive_outputs (set by this plugin), the job packs all the reports into one
+      globusiri_outputs.tar.gz when it exits, which GlobusIRI downloads after the job and extracts
+      (globusiri_set ["archive_outputs=false"] downloads each report on its own instead; needs a
+      GlobusIRI version with archive_outputs). GlobusIriMonitor extracts them into the jobs' access points, and
       GlobusIriStager stages the outputs out from the HPC. One job per rank: the number of jobs
       in the worker must equal nNode * nProcessPerNode (set nJobsPerWorker accordingly), or the
       submission fails.
@@ -181,6 +184,9 @@ class GlobusIriSubmitter(PluginBase):
         overrides = {
             "inputs": inputs,
             "archive_inputs": True,
+            # the job packs the reports into one globusiri_outputs.tar.gz when it exits; GlobusIRI
+            # downloads it and extracts <PandaID>_report.tar.gz into the download directory
+            "archive_outputs": True,
             "staging": {"https_stageout": {"files": report_files}},
             "template_vars": {"submitMode": "PUSH", "jobsFile": gu.PUSH_JOBS_FILE, "nJobs": len(push_jobs)},
         }

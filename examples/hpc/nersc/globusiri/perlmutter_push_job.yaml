@@ -8,7 +8,8 @@
 #      manifest) to their Rucio paths under the site's e2e.base_path.
 #   2. GlobusIriSubmitter puts, for each job, HPCJobs.json, PoolFileCatalog_H.xml and the list
 #      of staged-in inputs into the input archive as <PandaID>/..., plus globusiri_jobs.txt
-#      (the PandaIDs). It also asks GlobusIRI to download outputs/<PandaID>_report.tar.gz.
+#      (the PandaIDs). It also asks GlobusIRI to download outputs/<PandaID>_report.tar.gz,
+#      packed by the job into one globusiri_outputs.tar.gz on exit (archive_outputs: true).
 #   3. The job script: rank 0 extracts the archive; rank r runs the jobs on lines r, r+N, ...
 #      of globusiri_jobs.txt, each with a push-mode pilot in <run dir>/<PandaID>/, and packs the
 #      pilot's worker_attributes.json, jobReport.json, event_status.dump.json into
@@ -18,7 +19,7 @@
 #   5. GlobusIriStager stages the outputs out from the HPC paths in event_status.dump.json with
 #      a GlobusIRI E2E transfer.
 #
-# Harvester sets per worker (on top of this file): inputs, archive_inputs: true,
+# Harvester sets per worker (on top of this file): inputs, archive_inputs: true, archive_outputs: true,
 # staging.https_stageout.files, log and staging.https_stageout.local_dir (the worker's log
 # directory: the run log, stdout/stderr and the reports go there), template_vars (harvesterID, workerID, pandaQueueName, gtag,
 # prodSourceLabel, mapType, submitMode=PUSH, jobsFile, nJobs, ...), and resources from the
@@ -47,6 +48,7 @@ resources:
 
 inputs: {}                      # harvester adds the jobs' files and the PanDA token/proxy
 archive_inputs: true            # one archive; rank 0 extracts it, the other ranks wait
+archive_outputs: true           # the reports are downloaded as one archive, packed by rank 0 on exit
 panda_auth_origin: atlas.pilot
 
 staging:

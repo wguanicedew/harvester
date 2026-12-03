@@ -10,8 +10,9 @@ init reads harvester's queue config and, for every GlobusIRI WORK_DIR in it
     templates/, ...; sites.yaml from harvester's template if none is configured), and
   * installs the job files the queues use (globusiri_job) into <WORK_DIR>/jobs/, the
     template_file/script_file each job file names into <WORK_DIR>/templates/, and the inputs it
-    names by a relative path (such as inputs.pilotWrapper: templates/alcf_wrapper-wrapper-3.sh)
-    at that path under <WORK_DIR>, from harvester's GlobusIRI examples
+    names by a path (such as inputs.pilotWrapper:
+    /data/harvester/globusiri_work/templates/alcf_wrapper-wrapper-3.sh; relative: under
+    <WORK_DIR>) at that path, from harvester's GlobusIRI examples
     (examples/hpc/{nersc,alcf}/globusiri) or --source directories.
 
 Existing files are kept unless --force; absolute paths in the queue config are only checked.
@@ -135,8 +136,9 @@ def _find_source(name, sources):
 def _job_refs(job_file):
     """Files a job file needs in the WORK_DIR: [(name, kind)] with kind "template" for
     template_file/script_file (in <WORK_DIR>/templates/) and "input" for inputs given as a
-    relative path (relative to WORK_DIR, e.g. inputs.pilotWrapper: templates/alcf_wrapper-wrapper-3.sh).
-    Absolute inputs and ones with $variables or ~ are not installed."""
+    path relative to WORK_DIR or absolute (e.g. inputs.pilotWrapper:
+    /data/harvester/globusiri_work/templates/alcf_wrapper-wrapper-3.sh). Inputs with $variables
+    or ~ are left out."""
     import yaml
 
     with open(job_file) as f:
@@ -145,7 +147,7 @@ def _job_refs(job_file):
     inputs = data.get("inputs") or {}
     if isinstance(inputs, dict):
         for value in inputs.values():
-            if isinstance(value, str) and value and not value.startswith(("/", "~", "$")) and ".." not in Path(value).parts:
+            if isinstance(value, str) and value and not value.startswith(("~", "$")) and ".." not in Path(value).parts:
                 refs.append((value, "input"))
     return refs
 
@@ -157,21 +159,26 @@ class Installer:
         self.dry_run = dry_run
         self.errors = []
 
-    def _install(self, name, dest_dir, what):
-        """Install `name` into dest_dir; returns the installed (or existing) path, or None."""
+    def _install(self, name, dest_dir, what, install_absolute=False):
+        """Install `name` into dest_dir; returns the installed (or existing) path, or None.
+        An absolute `name` is only checked, unless install_absolute: then a missing file is
+        installed at that path from the sources."""
         p = Path(os.path.expandvars(name)).expanduser()
         if p.is_absolute():
-            if p.is_file():
+            if p.is_file() and not (install_absolute and self.force):
                 print(f"  ok       {what} {p} (absolute path)")
                 return p
-            self.errors.append(f"{what} {p} does not exist (absolute path in the config: create it or use a name)")
-            print(f"  MISSING  {self.errors[-1]}")
-            return None
-        dest = dest_dir / p
+            if not install_absolute:
+                self.errors.append(f"{what} {p} does not exist (absolute path in the config: create it or use a name)")
+                print(f"  MISSING  {self.errors[-1]}")
+                return None
+            dest = p
+        else:
+            dest = dest_dir / p
         if dest.is_file() and not self.force:
             print(f"  ok       {what} {dest} (kept)")
             return dest
-        src = _find_source(name, self.sources)
+        src = _find_source(p.name if p.is_absolute() else name, self.sources)
         if src is None:
             if dest.is_file():
                 print(f"  ok       {what} {dest} (kept, no source to replace it)")
@@ -201,7 +208,7 @@ class Installer:
             if kind == "template":
                 self._install(ref, paths.templates_dir, "template")
             else:
-                self._install(ref, paths.root, "input")
+                self._install(ref, paths.root, "input", install_absolute=True)
 
 
 def cmd_init(args):

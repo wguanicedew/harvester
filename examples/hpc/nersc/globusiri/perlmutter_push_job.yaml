@@ -21,7 +21,7 @@
 #
 # Harvester sets per worker (on top of this file): inputs, archive_inputs: true, archive_outputs: true,
 # staging.https_stageout.files, log and staging.https_stageout.local_dir (the worker's log
-# directory: the run log, stdout/stderr and the reports go there), template_vars (harvesterID, workerID, pandaQueueName, gtag, outputFiles,
+# directory: the run log, stdout/stderr and the reports go there), template_vars (harvesterID, workerID, pandaQueueName, gtag,
 # prodSourceLabel, mapType, submitMode=PUSH, jobsFile, nJobs, ...), and resources from the
 # queue config (nNode, nCorePerNode, nProcessPerNode, duration, ...). The submitter requires
 # as many ranks (n_node x n_process_per_node) as jobs per worker (nJobsPerWorker): one job per rank.
@@ -31,9 +31,6 @@ name: harvester-push
 template_file: perlmutter_push_template.sh
 
 template_vars:
-  # files (relative to the run dir) the job script packs into globusiri_outputs.tar.gz on exit,
-  # space separated; "" = no archive. Harvester sets it to the reports when archive_outputs is on.
-  outputFiles: ""
   pilotPy: /global/cfs/cdirs/m2616/harvester_workdir/pilot_env/pilot3/pilot.py   # your pilot
   pilotUser: ATLAS
   pilotExtraArgs: ""            # more pilot.py arguments, e.g. "--allow-same-user false"
@@ -51,7 +48,7 @@ resources:
 
 inputs: {}                      # harvester adds the jobs' files and the PanDA token/proxy
 archive_inputs: true            # one archive; rank 0 extracts it, the other ranks wait
-archive_outputs: true           # the reports are downloaded as one archive, packed by rank 0 on exit
+archive_outputs: true           # the template packs the reports into one archive on exit
 panda_auth_origin: atlas.pilot
 
 staging:

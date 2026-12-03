@@ -59,15 +59,16 @@ fi
 # ---- end input stage-in ----
 
 # ---- output stage-out: on exit, rank 0 packs the output files into globusiri_outputs.tar.gz ----
-# {{outputFiles}} (set by harvester with archive_outputs: true; "" = no archive) lists the
-# files, relative to the run dir; GlobusIRI downloads the archive and extracts them locally
-# (as it would download staging.https_stageout.files on their own). Because this template
-# mentions globusiri_outputs.tar.gz, GlobusIRI does not insert its own stage-out block.
+# On only when the job file (or harvester) sets archive_outputs: true: GlobusIRI renders
+# {{archiveOutputs}} as true/false and {{outputFiles}} as staging.https_stageout.files (relative
+# to the run dir, space separated). GlobusIRI downloads the archive and extracts the files
+# locally, as it would download them on their own. Because this template mentions
+# globusiri_outputs.tar.gz, GlobusIRI does not insert its own stage-out block.
 # Each rank marks .globusiri_ranks/<rank>.started now and <rank>.done on exit; rank 0 waits
 # until ranks 1 .. N-1 are done (N = $SLURM_NTASKS, else nNode x nProcessPerNode; at most
 # $GLOBUSIRI_STAGEOUT_TIMEOUT seconds, default 1800), then packs the files that exist. The EXIT trap keeps the script's exit code.
 GLOBUSIRI_OUT_FILES="{outputFiles}"
-if [ -n "$GLOBUSIRI_OUT_FILES" ]; then
+if [ "{archiveOutputs}" = "true" ] && [ -n "$GLOBUSIRI_OUT_FILES" ]; then
     GLOBUSIRI_OUT_RANK="${SLURM_PROCID-}"
     [ -n "$GLOBUSIRI_OUT_RANK" ] || GLOBUSIRI_OUT_RANK="${PMIX_RANK-}"
     [ -n "$GLOBUSIRI_OUT_RANK" ] || GLOBUSIRI_OUT_RANK="${PMI_RANK-}"

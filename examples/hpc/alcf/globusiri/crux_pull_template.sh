@@ -96,14 +96,15 @@ export ATHENA_CORE_NUMBER={nCorePerProcess}
 if [ "$1" != "--globusiri-rank" ]; then
     echo "[$(date -u '+%m-%d-%y %H:%M:%S %Z')] start of IRI job on $(hostname), PBS job $PBS_JOBID"
     # ---- output stage-out: on exit, this copy packs the output files into globusiri_outputs.tar.gz ----
-    # {{outputFiles}} (set by harvester with archive_outputs: true; "" = no archive) lists the
-    # files, relative to the run dir; GlobusIRI downloads the archive and extracts them locally
-    # (as it would download staging.https_stageout.files on their own). Because this template
-    # mentions globusiri_outputs.tar.gz, GlobusIRI does not insert its own stage-out block.
+    # On only when the job file (or harvester) sets archive_outputs: true: GlobusIRI renders
+    # {{archiveOutputs}} as true/false and {{outputFiles}} as staging.https_stageout.files (relative
+    # to the run dir, space separated). GlobusIRI downloads the archive and extracts the files
+    # locally, as it would download them on their own. Because this template mentions
+    # globusiri_outputs.tar.gz, GlobusIRI does not insert its own stage-out block.
     # Only this first copy packs, when it exits (after mpiexec, so all ranks are done); the
     # EXIT trap keeps the script's exit code.
     GLOBUSIRI_OUT_FILES="{outputFiles}"
-    if [ -n "$GLOBUSIRI_OUT_FILES" ]; then
+    if [ "{archiveOutputs}" = "true" ] && [ -n "$GLOBUSIRI_OUT_FILES" ]; then
         trap 'GLOBUSIRI_OUT_RC=$?
 cd "{work_dir}" || exit $GLOBUSIRI_OUT_RC
 set --

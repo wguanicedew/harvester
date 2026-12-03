@@ -19,10 +19,6 @@ name: harvester-pull
 template_file: crux_pull_template.sh
 
 template_vars:
-  # files (relative to the run dir) the job script packs into globusiri_outputs.tar.gz on exit,
-  # space separated; "" = no archive. With archive_outputs: true, list the same files as
-  # staging.https_stageout.files.
-  outputFiles: ""
   # pilot wrapper on Crux, used only if inputs.pilotWrapper is not found locally
   pilotWrapperPath: /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/pilot_env/harvester_HPC/alcf_wrapper-wrapper-3.sh
   pilotPy: /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/pilot_env/pilot3-3.14.4.19/pilot.py   # exported as Local_Pilot for the wrapper
@@ -45,7 +41,7 @@ inputs:                         # harvester adds the PanDA token/key and the X50
   # runs it there in PULL mode
   pilotWrapper: templates/alcf_wrapper-wrapper-3.sh
 archive_inputs: false
-archive_outputs: true           # staging.https_stageout.files (listed in outputFiles too) come as one archive
+archive_outputs: true           # the template packs staging.https_stageout.files into one archive on exit
 panda_auth_origin: atlas.pilot
 
 staging:

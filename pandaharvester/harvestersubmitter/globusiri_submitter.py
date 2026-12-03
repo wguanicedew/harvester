@@ -39,8 +39,9 @@ class GlobusIriSubmitter(PluginBase):
       listing the PandaIDs. The job script (*_push_job.yaml) extracts the archive and gives the
       jobs to the ranks; each rank runs the pilot in push mode in <run dir>/<PandaID> and packs
       the pilot's files for harvester into outputs/<PandaID>_report.tar.gz. With GlobusIRI's
-      archive_outputs (set by this plugin, with the template var outputFiles listing the
-      reports), the job script packs all the reports into one globusiri_outputs.tar.gz when it exits, which GlobusIRI downloads after the job and extracts
+      archive_outputs (set by this plugin; the job script reads it as {archiveOutputs} and the
+      files as {outputFiles}), the job script packs all the reports into one
+      globusiri_outputs.tar.gz when it exits, which GlobusIRI downloads after the job and extracts
       (globusiri_set ["archive_outputs=false"] downloads each report on its own instead; needs a
       GlobusIRI version with archive_outputs). GlobusIriMonitor extracts them into the jobs' access points, and
       GlobusIriStager stages the outputs out from the HPC. One job per rank: the number of jobs
@@ -192,15 +193,6 @@ class GlobusIriSubmitter(PluginBase):
         }
         return overrides, push_jobs
 
-    def _archive_outputs(self, overrides):
-        """archive_outputs of the run: from overrides, unless globusiri_set sets it."""
-        archive = bool(overrides.get("archive_outputs"))
-        for item in self.globusiri_set:
-            key, sep, value = str(item).partition("=")
-            if sep and key.strip() == "archive_outputs":
-                archive = value.strip().lower() in ("true", "1", "yes")
-        return archive
-
     @staticmethod
     def _check_push_job_count(resources, n_jobs):
         """In push mode each rank runs one job: the number of jobs must equal n_node * n_process_per_node."""
@@ -285,10 +277,6 @@ class GlobusIriSubmitter(PluginBase):
                 overrides["template_vars"]["submitMode"] = "PULL"
             overrides = deep_merge(overrides, self.globusiri_overrides)
             if push_jobs is not None:
-                # the files the job script packs into GlobusIRI's output archive ("" = none)
-                output_files = ((overrides.get("staging") or {}).get("https_stageout") or {}).get("files") or []
-                archive = self._archive_outputs(overrides)
-                overrides["template_vars"]["outputFiles"] = " ".join(output_files) if archive else ""
                 ok, err = self._check_push_job_count(overrides.get("resources") or {}, len(push_jobs))
                 if not ok:
                     tmpLog.error(err)

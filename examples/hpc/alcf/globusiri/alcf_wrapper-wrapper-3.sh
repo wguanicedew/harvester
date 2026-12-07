@@ -175,7 +175,7 @@ else
   echo "[$SECONDS] WARNING: could not determine PBS walltime for job $PBS_JOBID"
   PBS_JOB_END_TIME=""
 fi
-echo $PBS_JOB_END_TIME > $MACHINEFEATURES/shutdowntime
+# echo $PBS_JOB_END_TIME > $MACHINEFEATURES/shutdowntime
 
 echo  [$(date -u "+%m-%d-%y %H:%M:%S %Z")] "value of  \$MACHINEFEATURES = " ${MACHINEFEATURES}
 echo  [$(date -u "+%m-%d-%y %H:%M:%S %Z")] "ls -l  \$MACHINEFEATURES/shutdowntime = " $(ls -l $MACHINEFEATURES/shutdowntime)

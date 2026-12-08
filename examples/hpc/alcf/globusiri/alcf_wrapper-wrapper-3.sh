@@ -245,7 +245,9 @@ if [ "$HARVESTER_SUBMIT_MODE" = "PUSH" ]; then
   # one job given by harvester (HPCJobs.json in $HARVESTER_WORKDIR); the pilot writes
   # worker_attributes.json, jobReport.json and event_status.dump.json there for harvester.
   # --cleanup False: the outputs stay on the HPC until harvester's stager moves them.
-  cmd="source /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/venv/bin/activate; cd \"$HARVESTER_WORKDIR\"; python3 $pilot_py -q \"$PANDA_QUEUE\" -j $prodsourcelabel -w generic --url https://pandaserver.cern.ch --port 25443 --pilot-user $pilot_user --allow-same-user=False --notokenrenewal --debug --cleanup False --noproxyverification --harvester-submit-mode PUSH --harvester-workdir \"$HARVESTER_WORKDIR\" $PILOT_EXTRA_ARGS"
+  # --getjobrequests=1 -x 1: one job per pilot; after it the pilot asks harvester for another
+  # job once and ends when none comes (instead of retrying 12 times, 120 s each).
+  cmd="source /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/venv/bin/activate; cd \"$HARVESTER_WORKDIR\"; python3 $pilot_py -q \"$PANDA_QUEUE\" -j $prodsourcelabel -w generic --url https://pandaserver.cern.ch --port 25443 --pilot-user $pilot_user --allow-same-user=False --getjobrequests=1 -x 1 --notokenrenewal --debug --cleanup False --noproxyverification --harvester-submit-mode PUSH --harvester-workdir \"$HARVESTER_WORKDIR\" $PILOT_EXTRA_ARGS"
 else
   cmd="source /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/venv/bin/activate; python3 $pilot_py -q \"$PANDA_QUEUE\" -i PR -j $prodsourcelabel -w generic --url https://pandaserver.cern.ch --port 25443 --pilot-user $pilot_user --allow-same-user=False --getjobrequests=150 --notokenrenewal --cleanup True --noworkerpilotstatusupdate -x 50 --debug  --cleanup False --noproxyverification $PILOT_EXTRA_ARGS"
 fi

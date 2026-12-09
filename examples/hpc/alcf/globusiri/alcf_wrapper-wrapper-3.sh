@@ -380,7 +380,8 @@ echo "[$SECONDS] pilot exited with $pilot_rc"
 # ($HARVESTER_WORKDIR = <run dir>/<PandaID>) and listed them
 # in output.list ("LFN URL" lines). Each is hard-linked (copied if that fails) to
 # <GLOBUSIRI_E2E_BASE_PATH>/<scope with / for .>/<md5[0:2]>/<md5[2:4]>/<LFN>, md5 of "scope:LFN",
-# the scope coming from the job (HPCJobs.json: outFiles/scopeOut, logFile/scopeLog).
+# the scope coming from the job definition (job_definition.json, the pilot's copy of harvester's
+# HPCJobs.json: outFiles/scopeOut, logFile/scopeLog). Only this job's directory is handled.
 # GlobusIriStager (with e2e_base_path in the queue config) transfers them from there to the
 # storage. A file that cannot be linked fails its stage-out there.
 if [ "$HARVESTER_SUBMIT_MODE" = "PUSH" ] && [ -n "$GLOBUSIRI_E2E_BASE_PATH" ] && [ "${GLOBUSIRI_E2E_BASE_PATH#\{}" = "$GLOBUSIRI_E2E_BASE_PATH" ]; then
@@ -393,83 +394,71 @@ import shutil
 import sys
 from urllib.parse import parse_qs
 
-top_dir, base_path = sys.argv[1], sys.argv[2]
+job_dir, base_path = sys.argv[1], sys.argv[2]
+out_list = os.path.join(job_dir, "output.list")
+if not os.path.isfile(out_list):
+    print(f"[link_outputs] no {out_list}: no outputs to link")
+    sys.exit(0)
+
+# LFN -> scope, from the job definition: the pilot moves harvester's HPCJobs.json to
+# job_definition.json in its directory ({PandaID: job parameters})
+job_def = None
+for name in ("job_definition.json", "HPCJobs.json"):
+    if os.path.isfile(os.path.join(job_dir, name)):
+        job_def = os.path.join(job_dir, name)
+        break
+if not job_def:
+    print(f"[link_outputs] ERROR: no job_definition.json (or HPCJobs.json) in {job_dir}")
+    sys.exit(1)
+with open(job_def) as f:
+    text = f.read()
+try:
+    job = json.loads(text)
+    values = list(job.values())
+    if len(values) == 1 and isinstance(values[0], dict):  # {PandaID: params}
+        job = values[0]
+except ValueError:  # jobSpecFileFormat cgi
+    job = {k: v[0] for k, v in parse_qs(text).items()}
 
 
-def job_scopes(job_dir):
-    """LFN -> scope, from the job definition written by harvester's messenger."""
-    with open(os.path.join(job_dir, "HPCJobs.json")) as f:
-        text = f.read()
+def split(key):
+    return [x for x in str(job.get(key) or "").split(",") if x]
+
+
+log_file = job.get("logFile")
+scopes = dict(zip([lfn for lfn in split("outFiles") if lfn != log_file], split("scopeOut")))
+if log_file and split("scopeLog"):
+    scopes[log_file] = split("scopeLog")[0]
+
+failed = 0
+with open(out_list) as f:
+    lfns = [line.split()[0] for line in f if line.strip()]
+for lfn in dict.fromkeys(lfns):
+    src = os.path.join(job_dir, lfn)
+    scope = scopes.get(lfn)
+    if not scope:
+        print(f"[link_outputs] ERROR: no scope for {lfn} in {job_def}")
+        failed += 1
+        continue
+    digest = hashlib.md5(f"{scope}:{lfn}".encode("latin_1")).hexdigest()
+    dst = os.path.join(base_path.rstrip("/"), scope.replace(".", "/"), digest[0:2], digest[2:4], lfn)
     try:
-        job = json.loads(text)
-        values = list(job.values())
-        if len(values) == 1 and isinstance(values[0], dict):  # {PandaID: params}
-            job = values[0]
-    except ValueError:  # jobSpecFileFormat cgi
-        job = {k: v[0] for k, v in parse_qs(text).items()}
-
-    def split(key):
-        return [x for x in str(job.get(key) or "").split(",") if x]
-
-    log_file = job.get("logFile")
-    scopes = dict(zip([lfn for lfn in split("outFiles") if lfn != log_file], split("scopeOut")))
-    if log_file and split("scopeLog"):
-        scopes[log_file] = split("scopeLog")[0]
-    return scopes
-
-
-def link_job(job_dir):
-    """Link the files in <job_dir>/output.list; returns the number of failures."""
-    out_list = os.path.join(job_dir, "output.list")
-    if not os.path.isfile(out_list):
-        print(f"[link_outputs] no {out_list}: no outputs to link")
-        return 0
-    try:
-        scopes = job_scopes(job_dir)
-    except (OSError, ValueError) as e:
-        print(f"[link_outputs] ERROR: cannot read {job_dir}/HPCJobs.json: {e}")
-        return 1
-    failed = 0
-    with open(out_list) as f:
-        lfns = [line.split()[0] for line in f if line.strip()]
-    for lfn in dict.fromkeys(lfns):
-        src = os.path.join(job_dir, lfn)
-        scope = scopes.get(lfn)
-        if not scope:
-            print(f"[link_outputs] ERROR: no scope for {lfn} in {job_dir}/HPCJobs.json")
-            failed += 1
+        if os.path.exists(dst) and os.path.samefile(src, dst):
+            print(f"[link_outputs] already linked: {dst}")
             continue
-        digest = hashlib.md5(f"{scope}:{lfn}".encode("latin_1")).hexdigest()
-        dst = os.path.join(base_path.rstrip("/"), scope.replace(".", "/"), digest[0:2], digest[2:4], lfn)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = f"{dst}.tmp.{os.getpid()}"
         try:
-            if os.path.exists(dst) and os.path.samefile(src, dst):
-                print(f"[link_outputs] already linked: {dst}")
-                continue
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            tmp = f"{dst}.tmp.{os.getpid()}"
-            try:
-                os.link(src, tmp)
-                how = "linked"
-            except OSError:
-                shutil.copy2(src, tmp)
-                how = "copied"
-            os.replace(tmp, dst)
-            print(f"[link_outputs] {how} {src} -> {dst}")
-        except OSError as e:
-            print(f"[link_outputs] ERROR: cannot link {src} -> {dst}: {e}")
-            failed += 1
-    return failed
-
-
-# a job directory (<run dir>/<PandaID>, as in PUSH mode), or the run directory: then each
-# <run dir>/<PandaID> listed in globusiri_jobs.txt
-jobs_file = os.path.join(top_dir, "globusiri_jobs.txt")
-if not os.path.isfile(os.path.join(top_dir, "output.list")) and os.path.isfile(jobs_file):
-    with open(jobs_file) as f:
-        job_dirs = [os.path.join(top_dir, line.strip()) for line in f if line.strip()]
-else:
-    job_dirs = [top_dir]
-failed = sum(link_job(d) for d in job_dirs)
+            os.link(src, tmp)
+            how = "linked"
+        except OSError:
+            shutil.copy2(src, tmp)
+            how = "copied"
+        os.replace(tmp, dst)
+        print(f"[link_outputs] {how} {src} -> {dst}")
+    except OSError as e:
+        print(f"[link_outputs] ERROR: cannot link {src} -> {dst}: {e}")
+        failed += 1
 sys.exit(1 if failed else 0)
 EOF_LINK
   link_rc=$?

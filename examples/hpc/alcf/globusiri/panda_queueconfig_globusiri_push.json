@@ -11,7 +11,8 @@
             "name": "GlobusIriPreparator",
             "module": "pandaharvester.harvesterpreparator.globusiri_preparator",
             "globusiri_work_dir": "/data/harvester/globusiri_work",
-            "globusiri_site": "ALCF_CRUX"
+            "globusiri_site": "ALCF_CRUX",
+            "e2e_base_path": "/lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/rucio"
         },
         "submitter": {
             "name": "GlobusIriSubmitter",
@@ -58,7 +59,8 @@
             "name": "GlobusIriStager",
             "module": "pandaharvester.harvesterstager.globusiri_stager",
             "globusiri_work_dir": "/data/harvester/globusiri_work",
-            "globusiri_site": "ALCF_CRUX"
+            "globusiri_site": "ALCF_CRUX",
+            "e2e_base_path": "/lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/rucio"
         },
         "monitor": {
             "name": "GlobusIriMonitor",

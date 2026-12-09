@@ -18,8 +18,11 @@
 #      outputs/<PandaID>_report.tar.gz.
 #   4. GlobusIriMonitor: when the run is done (job ended and reports downloaded), extracts the
 #      reports into the jobs' access points, where harvester's messenger reads them.
-#   5. GlobusIriStager stages the outputs out from the HPC paths in event_status.dump.json with
-#      a GlobusIRI E2E transfer.
+#   5. After each pilot, alcf_wrapper-wrapper-3.sh hard-links the job's outputs (output.list) to
+#      their Rucio paths under $GLOBUSIRI_E2E_BASE_PATH (template var e2eBasePath: the queue
+#      config's e2e_base_path). GlobusIriStager (with e2e_base_path) stages them out from there
+#      to the storage (e.g. BNL-OSG2_DATADISK) with a GlobusIRI E2E transfer; without
+#      e2e_base_path, from the HPC paths in event_status.dump.json.
 #
 # Harvester sets per worker (on top of this file): inputs, archive_inputs: true, archive_outputs: true,
 # staging.https_stageout.files, log and staging.https_stageout.local_dir (the worker's log

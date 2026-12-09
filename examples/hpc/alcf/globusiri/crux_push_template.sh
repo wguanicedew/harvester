@@ -161,6 +161,9 @@ else
 fi
 echo "[globusiri] rank $PALS_RANKID: pilot wrapper $PILOT_WRAPPER"
 export HARVESTER_SUBMIT_MODE=PUSH
+# HPC Rucio base path (queue config e2e_base_path): after the pilot, the wrapper links each output
+# file (output.list) to its Rucio path there, where GlobusIriStager reads it. "" disables.
+export GLOBUSIRI_E2E_BASE_PATH="{e2eBasePath}"
 # an old wrapper without PUSH mode would start a PULL pilot in <job dir>/$PBS_JOBID/<rank>
 if ! grep -q HARVESTER_SUBMIT_MODE "$PILOT_WRAPPER" 2>/dev/null; then
     echo "[globusiri] rank $PALS_RANKID: pilot wrapper $PILOT_WRAPPER does not support HARVESTER_SUBMIT_MODE=PUSH" >&2
@@ -183,7 +186,8 @@ GLOBUSIRI_NRANKS="$SLURM_NTASKS"
 # The pilot runs in harvester PUSH mode in that directory. It writes worker_attributes.json,
 # jobReport.json and event_status.dump.json there; this rank packs them into
 # outputs/<PandaID>_report.tar.gz, which GlobusIRI downloads and harvester's monitor extracts
-# into the job's access point. The outputs themselves stay on the HPC for harvester's stager.
+# into the job's access point. The outputs themselves stay on the HPC for harvester's stager:
+# the wrapper links them to their Rucio paths under $GLOBUSIRI_E2E_BASE_PATH.
 GLOBUSIRI_JOBS_FILE="{work_dir}/{jobsFile}"
 GLOBUSIRI_OUTPUTS="{work_dir}/outputs"
 mkdir -p "$GLOBUSIRI_OUTPUTS"

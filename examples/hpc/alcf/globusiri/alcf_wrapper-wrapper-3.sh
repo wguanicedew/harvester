@@ -247,7 +247,9 @@ if [ "$HARVESTER_SUBMIT_MODE" = "PUSH" ]; then
   # --cleanup False: the outputs stay on the HPC until harvester's stager moves them.
   # --getjobrequests=1 -x 1: one job per pilot; after it the pilot asks harvester for another
   # job once and ends when none comes (instead of retrying 12 times, 120 s each).
-  cmd="source /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/venv/bin/activate; cd \"$HARVESTER_WORKDIR\"; python3 $pilot_py -q \"$PANDA_QUEUE\" -j $prodsourcelabel -w generic --url https://pandaserver.cern.ch --port 25443 --pilot-user $pilot_user --allow-same-user=False --getjobrequests=1 -x 1 --notokenrenewal --debug --cleanup False --noproxyverification --harvester-submit-mode PUSH --harvester-workdir \"$HARVESTER_WORKDIR\" $PILOT_EXTRA_ARGS"
+  # -z (--noserverupdate): the pilot does not update PanDA itself; it writes its heartbeats and
+  # event_status.dump.json (output paths) for harvester, which stages out and then updates PanDA.
+  cmd="source /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/venv/bin/activate; cd \"$HARVESTER_WORKDIR\"; python3 $pilot_py -q \"$PANDA_QUEUE\" -j $prodsourcelabel -w generic --url https://pandaserver.cern.ch --port 25443 --pilot-user $pilot_user --allow-same-user=False --getjobrequests=1 -x 1 --notokenrenewal --debug --cleanup False --noproxyverification --noserverupdate --harvester-submit-mode PUSH --harvester-workdir \"$HARVESTER_WORKDIR\" $PILOT_EXTRA_ARGS"
 else
   cmd="source /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/venv/bin/activate; python3 $pilot_py -q \"$PANDA_QUEUE\" -i PR -j $prodsourcelabel -w generic --url https://pandaserver.cern.ch --port 25443 --pilot-user $pilot_user --allow-same-user=False --getjobrequests=150 --notokenrenewal --cleanup True --noworkerpilotstatusupdate -x 50 --debug  --cleanup False --noproxyverification $PILOT_EXTRA_ARGS"
 fi
@@ -370,4 +372,81 @@ echo "Running in el9 container:"
 # /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/containers/x86_64-almalinux9.img
 echo "apptainer exec -B /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas -B $JOBTMP:/home  -B $JOBTMP:/srv -B $HARVESTER_ACCESS_POINT /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/containers/x86_64-almalinux9.img $HARVESTER_WORKDIR/run.sh"
 apptainer exec -B /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas -B $JOBTMP:/home  -B $JOBTMP:/srv -B $HARVESTER_ACCESS_POINT /lus/eagle/projects/ATLAS_workflow_ALCF/usatlas/IRI_workdir/containers/x86_64-almalinux9.img "$HARVESTER_WORKDIR/run.sh"
+pilot_rc=$?
+echo "[$SECONDS] pilot exited with $pilot_rc"
+
+# ---- PUSH mode: link the outputs to their Rucio paths under the E2E base path ----
+# The pilot's mv copytool moved the output and log files into $HARVESTER_WORKDIR and listed them
+# in output.list ("LFN URL" lines). Each is hard-linked (copied if that fails) to
+# <GLOBUSIRI_E2E_BASE_PATH>/<scope with / for .>/<md5[0:2]>/<md5[2:4]>/<LFN>, md5 of "scope:LFN",
+# the scope coming from the job (HPCJobs.json: outFiles/scopeOut, logFile/scopeLog).
+# GlobusIriStager (with e2e_base_path in the queue config) transfers them from there to the
+# storage. A file that cannot be linked fails its stage-out there.
+if [ "$HARVESTER_SUBMIT_MODE" = "PUSH" ] && [ -n "$GLOBUSIRI_E2E_BASE_PATH" ] && [ "${GLOBUSIRI_E2E_BASE_PATH#\{}" = "$GLOBUSIRI_E2E_BASE_PATH" ]; then
+  echo "[$SECONDS] linking the outputs in $HARVESTER_WORKDIR/output.list to $GLOBUSIRI_E2E_BASE_PATH"
+  python3 - "$HARVESTER_WORKDIR" "$GLOBUSIRI_E2E_BASE_PATH" <<'EOF_LINK'
+import hashlib
+import json
+import os
+import shutil
+import sys
+from urllib.parse import parse_qs
+
+work_dir, base_path = sys.argv[1], sys.argv[2]
+out_list = os.path.join(work_dir, "output.list")
+if not os.path.isfile(out_list):
+    print(f"[link_outputs] no {out_list}: no outputs to link")
+    sys.exit(0)
+
+# LFN -> scope, from the job definition written by harvester's messenger
+with open(os.path.join(work_dir, "HPCJobs.json")) as f:
+    text = f.read()
+try:
+    job = json.loads(text)
+    job = next(iter(job.values())) if len(job) == 1 and isinstance(next(iter(job.values())), dict) else job
+except ValueError:  # jobSpecFileFormat cgi
+    job = {k: v[0] for k, v in parse_qs(text).items()}
+def split(key):
+    return [x for x in str(job.get(key) or "").split(",") if x]
+scopes = {}
+log_file = job.get("logFile")
+out_files = [lfn for lfn in split("outFiles") if lfn != log_file]
+for lfn, scope in zip(out_files, split("scopeOut")):
+    scopes[lfn] = scope
+if log_file and split("scopeLog"):
+    scopes[log_file] = split("scopeLog")[0]
+
+failed = 0
+with open(out_list) as f:
+    lfns = [line.split()[0] for line in f if line.strip()]
+for lfn in dict.fromkeys(lfns):
+    src = os.path.join(work_dir, lfn)
+    scope = scopes.get(lfn)
+    if not scope:
+        print(f"[link_outputs] ERROR: no scope for {lfn} in HPCJobs.json")
+        failed += 1
+        continue
+    digest = hashlib.md5(f"{scope}:{lfn}".encode("latin_1")).hexdigest()
+    dst = os.path.join(base_path.rstrip("/"), scope.replace(".", "/"), digest[0:2], digest[2:4], lfn)
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = f"{dst}.tmp.{os.getpid()}"
+        try:
+            os.link(src, tmp)
+            how = "linked"
+        except OSError:
+            shutil.copy2(src, tmp)
+            how = "copied"
+        os.replace(tmp, dst)
+        print(f"[link_outputs] {how} {src} -> {dst}")
+    except OSError as e:
+        print(f"[link_outputs] ERROR: cannot link {src} -> {dst}: {e}")
+        failed += 1
+sys.exit(1 if failed else 0)
+EOF_LINK
+  link_rc=$?
+  [ "$link_rc" -eq 0 ] || err "WARNING: some outputs were not linked to $GLOBUSIRI_E2E_BASE_PATH (rc=$link_rc)"
+fi
+
+exit $pilot_rc
 

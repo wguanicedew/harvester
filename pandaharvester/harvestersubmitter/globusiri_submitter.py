@@ -58,6 +58,9 @@ class GlobusIriSubmitter(PluginBase):
                              validates and refreshes them periodically)
       globusiri_max_attempts transient failures allowed per step (default: GlobusIRI's)
       globusiri_run_id_prefix  run_id = <prefix><harvester_id>-<workerID> (default: "harvester-")
+      e2e_base_path          HPC Rucio base path, given to the job script as the template var
+                             {e2eBasePath} (push mode: the ranks link the outputs there for
+                             GlobusIriStager). Default: the queue's stager e2e_base_path, else "".
     """
 
     def __init__(self, **kwarg):
@@ -91,6 +94,7 @@ class GlobusIriSubmitter(PluginBase):
         self.remoteQueueName = kwarg.get("remoteQueueName", None)
         self.duration = kwarg.get("duration", None)
         self.submit_mode = (kwarg.get("submit_mode") or "").lower() or None
+        self.e2e_base_path = kwarg.get("e2e_base_path")
         if self.submit_mode not in (None, "pull", "push"):
             raise ValueError(f"Unsupported submit_mode '{self.submit_mode}'; must be 'pull' or 'push'")
         payload_interaction = getattr(harvester_config, "payload_interaction", None)
@@ -151,9 +155,24 @@ class GlobusIriSubmitter(PluginBase):
         for k in ["tokenDir", "tokenName", "submitMode"]:
             if hasattr(self, k):
                 tv[k] = getattr(self, k)
+        tv["e2eBasePath"] = self._e2e_base_path()
         tv = {k: ("" if v is None else v) for k, v in tv.items()}
         tv.update(self.extra_template_vars)
         return tv
+
+    def _e2e_base_path(self):
+        """e2e_base_path of this plugin's config, else of the queue's stager, else None."""
+        if self.e2e_base_path:
+            return self.e2e_base_path
+        try:
+            from pandaharvester.harvestercore.queue_config_mapper import QueueConfigMapper
+
+            queue_config = QueueConfigMapper().get_queue(self.queueName)
+            stager = getattr(queue_config, "stager", None) or {}
+            return stager.get("e2e_base_path")
+        except Exception as e:
+            baseLogger.warning(f"cannot read e2e_base_path from the stager config of {getattr(self, 'queueName', None)}: {e}")
+            return None
 
     def _push_overrides(self, workspec, jobspec_list):
         """Inputs and downloads of a push-mode worker. Returns (overrides, {PandaID: local access point})."""

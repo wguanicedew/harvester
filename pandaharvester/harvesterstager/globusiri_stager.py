@@ -21,9 +21,14 @@ class GlobusIriStager(BaseStager):
     (<prefix><harvester_id>-bulk-out-<random>) becomes the files' groupID. If a bulk fails, all its
     files fail.
 
-    Each file is read from its FileSpec.path (an HPC mount path, optionally translated with
-    ``path_map``) and written to its Rucio deterministic path under ``dst_path`` (default: the
-    site's ``e2e.stageout.dst_path``) on ``e2e.stageout.dst_endpoint``.
+    Each file is written to its Rucio deterministic path under ``dst_path`` (default: the site's
+    ``e2e.stageout.dst_path``) on ``e2e.stageout.dst_endpoint``. It is read from:
+
+    * with ``e2e_base_path`` in the queue config: its Rucio deterministic path under
+      ``e2e_base_path`` on the HPC (an HPC mount path), where the job script links each output
+      file after the pilot ends (alcf_wrapper-wrapper-3.sh, from output.list);
+    * else: its FileSpec.path, the path the pilot reported in event_status.dump.json
+      (optionally translated with ``path_map``).
 
     Queue config parameters:
       globusiri_site         site in sites.yaml (required)
@@ -38,6 +43,9 @@ class GlobusIriStager(BaseStager):
                              submitted (default: 300)
       dst_endpoint           storage endpoint label in e2e.endpoints (default: the site's)
       dst_path               storage Rucio base path (default: the site's e2e.stageout.dst_path)
+      e2e_base_path          HPC Rucio base path the job script links the outputs to, an HPC
+                             mount path; set it to read the outputs from there (keep sites.yaml's
+                             e2e.base_path and the submitter's template var in sync with it)
       sync_level             Globus sync level (default: e2e.sync_level)
       path_map               {prefix in FileSpec.path: HPC mount prefix}, if harvester sees the
                              output files under a different path than the HPC does
@@ -55,6 +63,7 @@ class GlobusIriStager(BaseStager):
         self.globusiri_run_id_prefix = kwarg.get("globusiri_run_id_prefix")
         self.dst_endpoint = kwarg.get("dst_endpoint")
         self.dst_path = kwarg.get("dst_path")
+        self.e2e_base_path = kwarg.get("e2e_base_path")
         self.sync_level = kwarg.get("sync_level")
         self.path_map = kwarg.get("path_map") or {}
         self.max_files_per_bulk = max(1, int(kwarg.get("max_files_per_bulk") or gu.DEFAULT_MAX_FILES_PER_BULK))
@@ -80,12 +89,18 @@ class GlobusIriStager(BaseStager):
             raise ValueError(f"no dst_path in the queue config or sites.{self.globusiri_site}.e2e.stageout")
         return dst_path
 
-    def _manifest_line(self, fileSpec):
+    def _src_path(self, fileSpec):
+        if self.e2e_base_path:
+            # linked there by the job script
+            return gu.hpc_rucio_path(self.e2e_base_path, fileSpec.scope, fileSpec.lfn)
         if not fileSpec.path:
             raise ValueError(f"output file {fileSpec.lfn} has no path")
+        return self._hpc_path(fileSpec.path)
+
+    def _manifest_line(self, fileSpec):
         if not fileSpec.scope:
             raise ValueError(f"output file {fileSpec.lfn} has no scope")
-        src = self._hpc_path(fileSpec.path)
+        src = self._src_path(fileSpec)
         if any(c.isspace() for c in src + fileSpec.lfn + fileSpec.scope):
             raise ValueError(f"output file {fileSpec.lfn} has whitespace in its path, scope or name: {src}")
         return f"{src} {self._dst_path()} {fileSpec.scope}:{fileSpec.lfn}"

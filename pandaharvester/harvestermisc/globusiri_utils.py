@@ -299,6 +299,30 @@ def make_transfer_run_id(jobspec, direction, prefix=None):
     return re.sub(r"[^A-Za-z0-9_.-]", "_", raw)
 
 
+def e2e_base_path(g, site, base_path=None, logger=None):
+    """The HPC Rucio base path (an HPC mount path) of a site's E2E transfers.
+
+    base_path: the queue config's ``e2e_base_path``, which wins over the site's
+    ``sites.<site>.e2e.base_path`` in sites.yaml. Keep sites.yaml in sync with it: GlobusIRI's
+    own commands (e2e stagein/stageout --rucio, e2e cleanup) still use sites.yaml.
+    """
+    site_base_path = g.site(site).e2e_base_path
+    if base_path:
+        if site_base_path and site_base_path.rstrip("/") != base_path.rstrip("/") and logger is not None:
+            logger.debug(f"e2e_base_path {base_path} from the queue config, not sites.{site}.e2e.base_path {site_base_path}")
+        return base_path
+    if not site_base_path:
+        raise ValueError(f"no e2e_base_path in the queue config or sites.{site}.e2e.base_path")
+    return site_base_path
+
+
+def hpc_rucio_path(base_path, scope, lfn):
+    """Rucio deterministic path of SCOPE:LFN under base_path (as GlobusIRI and the job scripts)."""
+    from globusiri.staging.e2e import rucio_path
+
+    return rucio_path(base_path, scope, lfn)
+
+
 # bulk transfers: files of several jobs wait in a pending group until a bulk is full or old enough
 DEFAULT_MAX_FILES_PER_BULK = 10
 DEFAULT_BULK_MAX_WAIT = 300  # seconds

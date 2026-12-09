@@ -32,8 +32,8 @@ class GlobusIriPreparator(PluginBase):
 
     Each file is read from its Rucio deterministic path under ``src_path`` (default: the site's
     ``e2e.stagein.src_path``) on ``e2e.stagein.src_endpoint`` and written to its Rucio
-    deterministic path under the site's ``e2e.base_path`` (an HPC mount path), which is also the
-    path the job gets (resolve_input_paths). Files that already exist on the HPC are skipped by
+    deterministic path under ``e2e_base_path`` (an HPC mount path; default: the site's
+    ``e2e.base_path``), which is also the path the job gets (resolve_input_paths). Files that already exist on the HPC are skipped by
     Globus (e2e.sync_level).
 
     Queue config parameters:
@@ -51,6 +51,8 @@ class GlobusIriPreparator(PluginBase):
                              (default: 0). Delete the records of files removed from the HPC
       src_endpoint           storage endpoint label in e2e.endpoints (default: the site's)
       src_path               storage Rucio base path (default: the site's e2e.stagein.src_path)
+      e2e_base_path          HPC Rucio base path the inputs go to, an HPC mount path (default:
+                             the site's e2e.base_path; keep sites.yaml in sync with it)
       sync_level             Globus sync level (default: e2e.sync_level)
     """
 
@@ -66,6 +68,7 @@ class GlobusIriPreparator(PluginBase):
         self.globusiri_run_id_prefix = kwarg.get("globusiri_run_id_prefix")
         self.src_endpoint = kwarg.get("src_endpoint")
         self.src_path = kwarg.get("src_path")
+        self.e2e_base_path = kwarg.get("e2e_base_path")
         self.sync_level = kwarg.get("sync_level")
         self.max_files_per_bulk = max(1, int(kwarg.get("max_files_per_bulk") or gu.DEFAULT_MAX_FILES_PER_BULK))
         self.bulk_max_wait = float(kwarg.get("bulk_max_wait", gu.DEFAULT_BULK_MAX_WAIT))
@@ -75,12 +78,8 @@ class GlobusIriPreparator(PluginBase):
         self.g = gu.get_globusiri(self.globusiri_work_dir, self.globusiri_config)
 
     def _hpc_path(self, scope, lfn):
-        from globusiri.staging.e2e import rucio_path
-
-        base_path = self.g.site(self.globusiri_site).e2e_base_path
-        if not base_path:
-            raise ValueError(f"sites.{self.globusiri_site}.e2e.base_path is not set")
-        return rucio_path(base_path, scope, lfn)
+        base_path = gu.e2e_base_path(self.g, self.globusiri_site, self.e2e_base_path)
+        return gu.hpc_rucio_path(base_path, scope, lfn)
 
     def _src_path(self, scope, lfn):
         from globusiri.staging.e2e import rucio_path

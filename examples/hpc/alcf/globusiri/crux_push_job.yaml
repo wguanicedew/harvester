@@ -14,7 +14,8 @@
 #   3. The job script: rank 0 extracts the archive; rank r runs the jobs on lines r, r+N, ...
 #      of globusiri_jobs.txt, each with a push-mode pilot (started by alcf_wrapper-wrapper-3.sh,
 #      in CVMFSExec and the el9 container) in <run dir>/<PandaID>/, and packs the
-#      pilot's worker_attributes.json, jobReport.json, event_status.dump.json into
+#      pilot's worker_attributes.json, jobReport.json, event_status.dump.json and
+#      workernode_map.json (the job's final report) into
 #      outputs/<PandaID>_report.tar.gz.
 #   4. GlobusIriMonitor: when the run is done (job ended and reports downloaded), extracts the
 #      reports into the jobs' access points, where harvester's messenger reads them.

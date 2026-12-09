@@ -378,7 +378,8 @@ echo "[$SECONDS] pilot exited with $pilot_rc"
 # ---- PUSH mode: link the outputs to their Rucio paths under the E2E base path ----
 # The pilot's mv copytool moved the output and log files into the job directory
 # ($HARVESTER_WORKDIR = <run dir>/<PandaID>) and listed them
-# in output.list ("LFN URL" lines). Each is hard-linked (copied if that fails) to
+# in output.list ("LFN URL" lines) and event_status.dump.json (both are read; they should list
+# the same files, a difference is reported). Each is hard-linked (copied if that fails) to
 # <GLOBUSIRI_E2E_BASE_PATH>/<scope with / for .>/<md5[0:2]>/<md5[2:4]>/<LFN>, md5 of "scope:LFN",
 # the scope coming from the job definition (job_definition.json, the pilot's copy of harvester's
 # HPCJobs.json: outFiles/scopeOut, logFile/scopeLog). Only this job's directory is handled.
@@ -395,10 +396,38 @@ import sys
 from urllib.parse import parse_qs
 
 job_dir, base_path = sys.argv[1], sys.argv[2]
+
+# the job's output and log files: LFN -> path, from output.list ("LFN URL" lines, files in the
+# job directory) and event_status.dump.json ({PandaID: [{"path": ..., "type": ...}, ...]}, what
+# harvester stages out). Both should list the same files; a difference is reported.
+from_list, from_status = {}, {}
 out_list = os.path.join(job_dir, "output.list")
-if not os.path.isfile(out_list):
-    print(f"[link_outputs] no {out_list}: no outputs to link")
+if os.path.isfile(out_list):
+    with open(out_list) as f:
+        for line in f:
+            if line.strip():
+                lfn = line.split()[0]
+                from_list[lfn] = os.path.join(job_dir, lfn)
+status_file = os.path.join(job_dir, "event_status.dump.json")
+if os.path.isfile(status_file):
+    try:
+        with open(status_file) as f:
+            for entries in json.load(f).values():
+                for entry in entries if isinstance(entries, list) else []:
+                    path = entry.get("path") if isinstance(entry, dict) else None
+                    if path:
+                        from_status[os.path.basename(path)] = path
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"[link_outputs] WARNING: cannot read {status_file}: {e}")
+if not from_list and not from_status:
+    print(f"[link_outputs] no outputs in {out_list} or {status_file}: nothing to link")
     sys.exit(0)
+for lfn in sorted(set(from_list) - set(from_status)):
+    print(f"[link_outputs] WARNING: {lfn} is in output.list but not in event_status.dump.json")
+for lfn in sorted(set(from_status) - set(from_list)):
+    print(f"[link_outputs] WARNING: {lfn} is in event_status.dump.json but not in output.list")
+files = dict(from_list)
+files.update(from_status)
 
 # LFN -> scope, from the job definition: the pilot moves harvester's HPCJobs.json to
 # job_definition.json in its directory ({PandaID: job parameters})
@@ -431,10 +460,7 @@ if log_file and split("scopeLog"):
     scopes[log_file] = split("scopeLog")[0]
 
 failed = 0
-with open(out_list) as f:
-    lfns = [line.split()[0] for line in f if line.strip()]
-for lfn in dict.fromkeys(lfns):
-    src = os.path.join(job_dir, lfn)
+for lfn, src in files.items():
     scope = scopes.get(lfn)
     if not scope:
         print(f"[link_outputs] ERROR: no scope for {lfn} in {job_def}")

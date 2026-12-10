@@ -161,8 +161,21 @@ class GlobusIriMonitor(PluginBase):
             logger.debug("push reports: GlobusIRI run has no https_stageout step")
             return
         logger.debug(f"push reports: GlobusIRI https_stageout status={step.get('status')}")
-        for remote, result in (step.get("files") or {}).items():
-            logger.debug(f"push reports: GlobusIRI download {remote} -> {result}")
+        files = step.get("files") or {}
+        # With archive_outputs, GlobusIRI downloads only globusiri_outputs.tar.gz and extracts the
+        # packed files from it; it records each packed file under its remote path too, so tell
+        # those apart from real downloads.
+        archive_remote = next((k for k in files if os.path.basename(k) == gu.PUSH_OUTPUT_ARCHIVE), None)
+        for remote, result in files.items():
+            if remote == archive_remote:
+                logger.debug(f"push reports: GlobusIRI downloaded output archive {remote} -> {result}")
+            elif archive_remote and remote.endswith(gu.PUSH_REPORT_SUFFIX):
+                if str(result).startswith("error"):
+                    logger.debug(f"push reports: GlobusIRI could not get {remote} from {gu.PUSH_OUTPUT_ARCHIVE}: {result}")
+                else:
+                    logger.debug(f"push reports: GlobusIRI extracted {remote} from {gu.PUSH_OUTPUT_ARCHIVE} (not a separate download) -> {result}")
+            else:
+                logger.debug(f"push reports: GlobusIRI downloaded {remote} -> {result}")
         for remote, why in (step.get("missing") or {}).items():
             logger.warning(f"push reports: GlobusIRI says {remote} does not exist on the HPC: {why}")
 

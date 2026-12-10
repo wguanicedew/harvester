@@ -5,6 +5,8 @@
         "nQueueLimitWorker": 1,
         "maxWorkers": 1,
         "mapType": "ManyToOne",
+        "truePilot": false,
+        "noHeartbeat": "",
         "maxSubmissionAttempts": 3,
         "allowJobMixture": true,
         "preparator": {

@@ -175,7 +175,8 @@ GLOBUSIRI_NRANKS="$SLURM_NTASKS"
 #   HPCJobs.json, PoolFileCatalog_H.xml  written by harvester's messenger
 #   globusiri_input_links.txt            "LFN PATH" of the inputs staged in by the preparator
 # The pilot runs in harvester PUSH mode in that directory. It writes worker_attributes.json,
-# jobReport.json, event_status.dump.json and workernode_map.json there (the job's final report);
+# jobReport.json, event_status.dump.json, workernode_map.json and post_process_job_attrs.json
+# (if any) there (the job's final report);
 # this rank packs them into
 # outputs/<PandaID>_report.tar.gz, which GlobusIRI downloads and harvester's monitor extracts
 # into the job's access point. The outputs themselves stay on the HPC for harvester's stager:
@@ -214,7 +215,7 @@ while read -r PANDAID; do
         [ "$JOB_RC" -eq 0 ] || GLOBUSIRI_RC=$JOB_RC
         # pack the pilot's files for harvester (written to a temporary name, then renamed)
         REPORT_FILES="globusiri_pilot_exit_code"
-        for f in worker_attributes.json jobReport.json event_status.dump.json workernode_map.json; do
+        for f in worker_attributes.json jobReport.json event_status.dump.json workernode_map.json post_process_job_attrs.json; do
             [ -f "$f" ] && REPORT_FILES="$REPORT_FILES $f"
         done
         tar -czf "$GLOBUSIRI_OUTPUTS/.$PANDAID.tmp" $REPORT_FILES \

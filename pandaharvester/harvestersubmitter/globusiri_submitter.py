@@ -123,6 +123,25 @@ class GlobusIriSubmitter(PluginBase):
         res.update(self.extra_resources)
         return res
 
+    @staticmethod
+    def _set_push_core_counts(workspec, jobspec_list, resources, logger):
+        """Push mode: each job runs in one rank with n_core_per_node / n_process_per_node cores (the
+        template's ATHENA_PROC_NUMBER), so report that as the job's core count to PanDA (instead of
+        the job's own coreCount), and the worker's cores as n_node x n_core_per_node."""
+        try:
+            n_node = int(resources.get("n_node") or 1)
+            n_core_per_node = int(resources["n_core_per_node"])
+            n_process_per_node = int(resources.get("n_process_per_node") or 1)
+        except (KeyError, TypeError, ValueError):
+            logger.debug(f"core counts not changed: resources {resources} have no n_core_per_node")
+            return
+        cores_per_job = max(1, n_core_per_node // max(1, n_process_per_node))
+        workspec.nCore = n_node * n_core_per_node
+        for jobspec in jobspec_list:
+            jobspec.nCore = cores_per_job
+        logger.debug(f"core counts: worker nCore={workspec.nCore}, each job nCore={cores_per_job} "
+                     f"(n_node={n_node} n_core_per_node={n_core_per_node} n_process_per_node={n_process_per_node})")
+
     def _inputs(self, workspec):
         token_file = None
         if self.pandaTokenDir and self.pandaTokenFilename:
@@ -301,6 +320,7 @@ class GlobusIriSubmitter(PluginBase):
                     tmpLog.error(err)
                     retList.append((False, err))
                     continue
+                self._set_push_core_counts(workSpec, jobspec_list, overrides.get("resources") or {}, tmpLog)
 
             kwargs = {"set": self.globusiri_set, "overrides": overrides, "run_id": run_id, "validate": bool(self.globusiri_validate)}
             if self.globusiri_max_attempts:

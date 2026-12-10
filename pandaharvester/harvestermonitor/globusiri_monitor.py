@@ -150,28 +150,79 @@ class GlobusIriMonitor(PluginBase):
         parts.append(f"run_dir={self.g.config.paths.run_dir(run_id)}")
         logger.debug(f"GlobusIRI run {run_id} logs: " + " ".join(parts))
 
-    def _extract_push_reports(self, workspec, run_id, logger):
+    @staticmethod
+    def _log_stageout_step(state, logger):
+        """Log GlobusIRI's https_stageout step: what it downloaded (or failed to) for each remote
+        file, and the files it found missing on the HPC."""
+        step = (state.get("steps") or {}).get("https_stageout") or {}
+        if not step:
+            logger.debug("push reports: GlobusIRI run has no https_stageout step")
+            return
+        logger.debug(f"push reports: GlobusIRI https_stageout status={step.get('status')}")
+        for remote, result in (step.get("files") or {}).items():
+            logger.debug(f"push reports: GlobusIRI download {remote} -> {result}")
+        for remote, why in (step.get("missing") or {}).items():
+            logger.warning(f"push reports: GlobusIRI says {remote} does not exist on the HPC: {why}")
+
+    @staticmethod
+    def _log_dir_listing(path, logger):
+        """Log the report archives (and GlobusIRI's output archive) in a download directory."""
+        try:
+            entries = sorted(os.listdir(path))
+        except OSError as e:
+            logger.debug(f"push reports: cannot list {path}: {e}")
+            return
+        reports = [e for e in entries if e.endswith(gu.PUSH_REPORT_SUFFIX) or e.startswith("globusiri_outputs.tar.gz")]
+        logger.debug(f"push reports: {path} holds {len(entries)} entries, report archives: {reports}")
+
+    @staticmethod
+    def _log_tar_members(tar_path, logger):
+        """Log the members of a report archive (name, type, size)."""
+        try:
+            with tarfile.open(tar_path, "r:*") as tar:
+                members = [
+                    f"{m.name}({'file' if m.isfile() else 'dir' if m.isdir() else 'link' if m.issym() or m.islnk() else 'other'},{m.size}B)"
+                    for m in tar.getmembers()
+                ]
+            logger.debug(f"push reports: {tar_path} ({os.path.getsize(tar_path)}B) members: {members}")
+        except (OSError, tarfile.TarError) as e:
+            logger.error(f"push reports: cannot list {tar_path}: {type(e).__name__}: {e}")
+
+    def _extract_push_reports(self, workspec, run_id, logger, state=None):
         """Push mode: put each job's pilot files (worker_attributes.json, jobReport.json,
         event_status.dump.json) into its access point, where the messenger reads them after
         this check. Returns the PandaIDs whose report is missing."""
         push_jobs = (workspec.workAttributes or {}).get(gu.PUSH_JOBS_ATTR) or {}
         download_dirs = self._download_dirs(workspec, run_id)
+        logger.debug(f"push reports: PandaIDs {list(push_jobs)}, looking for <PandaID>{gu.PUSH_REPORT_SUFFIX} in {download_dirs}")
+        if state is not None:
+            self._log_stageout_step(state, logger)
+        for d in download_dirs:
+            self._log_dir_listing(d, logger)
         missing = []
         for pid, job_ap in push_jobs.items():
             marker = os.path.join(job_ap, gu.PUSH_REPORT_EXTRACTED)
             if os.path.exists(marker):
+                logger.debug(f"push reports: PandaID={pid}: already extracted into {job_ap} ({marker})")
                 continue
-            tar_path = next((p for p in (os.path.join(d, f"{pid}{gu.PUSH_REPORT_SUFFIX}") for d in download_dirs) if os.path.isfile(p)), None)
+            candidates = [os.path.join(d, f"{pid}{gu.PUSH_REPORT_SUFFIX}") for d in download_dirs]
+            tar_path = next((p for p in candidates if os.path.isfile(p)), None)
             if tar_path is None:
+                logger.warning(f"push reports: PandaID={pid}: no report archive, checked {candidates}")
                 missing.append(pid)
                 continue
+            logger.debug(f"push reports: PandaID={pid}: found {tar_path}, extracting into {job_ap}")
+            self._log_tar_members(tar_path, logger)
             try:
                 names = gu.extract_report(tar_path, job_ap, logger)
                 with open(marker, "w") as f:
                     f.write(" ".join(names) + "\n")
-                logger.debug(f"extracted {names} from {tar_path} into {job_ap}")
+                logger.debug(f"push reports: PandaID={pid}: extracted {names} from {tar_path} into {job_ap}")
+                attrs_file = self._attrs_file_name()
+                if attrs_file not in names:
+                    logger.warning(f"push reports: PandaID={pid}: {attrs_file} is not among the extracted files {names}")
             except (OSError, tarfile.TarError) as e:
-                logger.error(f"failed to extract {tar_path} into {job_ap}: {e}")
+                logger.error(f"push reports: PandaID={pid}: failed to extract {tar_path} into {job_ap}: {type(e).__name__}: {e}")
                 missing.append(pid)
         for pid, job_ap in push_jobs.items():
             reason = "no pilot report was returned from the HPC" if pid in missing else None
@@ -194,6 +245,7 @@ class GlobusIriMonitor(PluginBase):
             if not isinstance(attrs, dict):
                 attrs = {}
         status = attrs.get("jobStatus")
+        logger.debug(f"PandaID={pid}: {path} {'exists' if os.path.exists(path) else 'does not exist'}, jobStatus={status}")
         if status in ("finished", "failed"):
             return
         diag = reason or f"the pilot left no final job status (last jobStatus={status})"
@@ -283,7 +335,7 @@ class GlobusIriMonitor(PluginBase):
             if newStatus in _TERMINAL_STATUSES:
                 self._log_locations(workSpec, run_id, r, tmpLog)
             if newStatus in _TERMINAL_STATUSES and (workSpec.workAttributes or {}).get(gu.PUSH_JOBS_ATTR):
-                missing = self._extract_push_reports(workSpec, run_id, tmpLog)
+                missing = self._extract_push_reports(workSpec, run_id, tmpLog, state=r)
                 if missing:
                     msg = f"no pilot report for PandaIDs {missing}"
                     tmpLog.warning(msg)

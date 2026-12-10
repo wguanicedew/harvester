@@ -15,6 +15,7 @@ x509/OIDC credentials) for PanDA user secrets (upload_to_panda / download_from_p
 """
 
 import os
+import posixpath
 import re
 import shutil
 import tarfile
@@ -47,6 +48,7 @@ PUSH_INPUT_LINKS_FILE = "globusiri_input_links.txt"  # "LFN PATH" lines; the job
 PUSH_REPORT_DIR = "outputs"  # remote, relative to the run directory
 PUSH_REPORT_SUFFIX = "_report.tar.gz"  # <PandaID>_report.tar.gz: the pilot's files for harvester
 PUSH_REPORT_EXTRACTED = ".globusiri_report_extracted"
+PUSH_OUTPUT_ARCHIVE = "globusiri_outputs.tar.gz"  # the job packs the outputs directory into it (archive_outputs)
 
 _lock = threading.Lock()
 _instances = {}
@@ -466,6 +468,63 @@ def extract_report(tar_path, dest_dir, logger=None):
             os.replace(tmp, dst)
             names.append(name)
     return names
+
+
+def list_tar_members(tar_path):
+    """Members of a tarball as "name(type,size)" strings, for logs."""
+    out = []
+    with tarfile.open(tar_path, "r:*") as tar:
+        for m in tar.getmembers():
+            kind = "file" if m.isfile() else "dir" if m.isdir() else "link" if (m.issym() or m.islnk()) else "other"
+            out.append(f"{m.name}({kind},{m.size}B)")
+    return out
+
+
+def extract_push_report_archives(archive_path, dest_dir, logger=None):
+    """Extract the per-job report archives (<...>/<PandaID>_report.tar.gz, regular files only)
+    from the run's output archive (globusiri_outputs.tar.gz, which holds the outputs directory)
+    into dest_dir/<PandaID>_report.tar.gz; ones already in dest_dir are kept. Returns
+    {basename: "extracted" or "exists"}."""
+    result = {}
+    os.makedirs(dest_dir, exist_ok=True)
+    with tarfile.open(archive_path, "r:*") as tar:
+        for member in tar.getmembers():
+            base = posixpath.basename(member.name.rstrip("/"))
+            if not member.isfile() or not base.endswith(PUSH_REPORT_SUFFIX) or base.startswith("."):
+                continue
+            dst = os.path.join(dest_dir, base)
+            if os.path.isfile(dst):
+                result[base] = "exists"
+                continue
+            tmp = dst + ".globusiri.tmp"
+            with tar.extractfile(member) as src, open(tmp, "wb") as out:
+                shutil.copyfileobj(src, out)
+            os.replace(tmp, dst)
+            result[base] = "extracted"
+    if logger is not None:
+        logger.debug(f"{archive_path}: report archives into {dest_dir}: {result}")
+    return result
+
+
+def link_files(src_dir, names, dest_dir, logger=None):
+    """Symlink src_dir/<name> as dest_dir/<name> for each name (replacing what is there).
+    Returns the names linked."""
+    os.makedirs(dest_dir, exist_ok=True)
+    linked = []
+    for name in names:
+        src = os.path.join(src_dir, name)
+        dst = os.path.join(dest_dir, name)
+        tmp = dst + ".globusiri.lnk"
+        try:
+            if os.path.lexists(tmp):
+                os.remove(tmp)
+            os.symlink(src, tmp)
+            os.replace(tmp, dst)
+            linked.append(name)
+        except OSError as e:
+            if logger is not None:
+                logger.error(f"failed to link {src} as {dst}: {e}")
+    return linked
 
 
 def write_manifest(g, run_id, lines):

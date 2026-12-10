@@ -95,35 +95,14 @@ export ATHENA_CORE_NUMBER={nCorePerProcess}
 # ---- the first copy: start the ranks ----
 if [ "$1" != "--globusiri-rank" ]; then
     echo "[$(date -u '+%m-%d-%y %H:%M:%S %Z')] start of IRI job on $(hostname), PBS job $PBS_JOBID"
-    # ---- output stage-out: on exit, this copy packs the output files into globusiri_outputs.tar.gz ----
-    # On only when the job file (or harvester) sets archive_outputs: true: GlobusIRI renders
-    # {{archiveOutputs}} as true/false and {{outputFiles}} as staging.https_stageout.files (relative
-    # to the run dir, space separated). GlobusIRI downloads the archive and extracts the files
-    # locally, as it would download them on their own. Because this template mentions
+    # ---- output stage-out: after mpiexec, this copy packs the outputs directory ----
+    # On only when the job file (or harvester) sets archive_outputs: true (GlobusIRI renders
+    # {{archiveOutputs}} as true/false). Each rank writes its jobs' reports to outputs/
+    # (outputs/<PandaID>_report.tar.gz); once mpiexec returns (all ranks are done) this copy packs
+    # the whole outputs directory into globusiri_outputs.tar.gz (members outputs/...). GlobusIRI
+    # downloads it and extracts the files listed in staging.https_stageout.files; harvester's
+    # monitor extracts it too if GlobusIRI did not. Because this template mentions
     # globusiri_outputs.tar.gz, GlobusIRI does not insert its own stage-out block.
-    # Only this first copy packs, when it exits (after mpiexec, so all ranks are done); the
-    # EXIT trap keeps the script's exit code.
-    GLOBUSIRI_OUT_FILES="{outputFiles}"
-    if [ "{archiveOutputs}" = "true" ] && [ -n "$GLOBUSIRI_OUT_FILES" ]; then
-        trap 'GLOBUSIRI_OUT_RC=$?
-cd "{work_dir}" || exit $GLOBUSIRI_OUT_RC
-set --
-for GLOBUSIRI_OUT_F in $GLOBUSIRI_OUT_FILES; do
-    if [ -f "$GLOBUSIRI_OUT_F" ]; then
-        set -- "$@" "$GLOBUSIRI_OUT_F"
-    else
-        echo "[globusiri] output file $GLOBUSIRI_OUT_F not found; not packed" >&2
-    fi
-done
-echo "[globusiri] packing $# output file(s) into globusiri_outputs.tar.gz"
-if [ "$#" -gt 0 ]; then
-    tar -czf globusiri_outputs.tar.gz.tmp -- "$@"
-else
-    tar -czf globusiri_outputs.tar.gz.tmp -T /dev/null
-fi && mv -f globusiri_outputs.tar.gz.tmp globusiri_outputs.tar.gz \
-    || echo "[globusiri] failed to pack globusiri_outputs.tar.gz" >&2
-exit $GLOBUSIRI_OUT_RC' EXIT
-    fi
     if ! command -v mpiexec >/dev/null 2>&1; then
         . /etc/profile
         [ -f /opt/cray/pe/lmod/lmod/init/profile ] && . /opt/cray/pe/lmod/lmod/init/profile
@@ -134,6 +113,18 @@ exit $GLOBUSIRI_OUT_RC' EXIT
         /bin/bash "$0" --globusiri-rank
     GLOBUSIRI_RC=$?
     echo "[$(date -u '+%m-%d-%y %H:%M:%S %Z')] end of IRI job, mpiexec exited with $GLOBUSIRI_RC"
+    if [ "{archiveOutputs}" = "true" ]; then
+        cd "{work_dir}" || exit 1
+        mkdir -p outputs
+        echo "[globusiri] packing the outputs directory ($(ls outputs | wc -l) file(s)) into globusiri_outputs.tar.gz"
+        ls -l outputs
+        tar -czf globusiri_outputs.tar.gz.tmp outputs \
+            && mv -f globusiri_outputs.tar.gz.tmp globusiri_outputs.tar.gz \
+            && echo "[globusiri] packed globusiri_outputs.tar.gz ($(stat -c %s globusiri_outputs.tar.gz) bytes)" \
+            || echo "[globusiri] failed to pack globusiri_outputs.tar.gz" >&2
+    else
+        echo "[globusiri] archive_outputs is off ({archiveOutputs}); outputs directory not packed"
+    fi
     exit $GLOBUSIRI_RC
 fi
 

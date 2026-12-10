@@ -34,7 +34,9 @@ class GlobusIriMonitor(PluginBase):
     when its whole workflow is done. The downloaded stdout/stderr and the run's GlobusIRI log
     are written by GlobusIRI into the worker's directory set by the submitter (its log directory,
     served under logBaseURL); the monitor makes them readable (GlobusIRI creates the run log 0600).
-    In push mode, each job's downloaded <PandaID>_report.tar.gz is extracted into the job's
+    In push mode, the job packs its outputs directory into globusiri_outputs.tar.gz (with
+    archive_outputs); the monitor extracts each job's <PandaID>_report.tar.gz from it (if GlobusIRI
+    did not), extracts that into <download dir>/<PandaID>/ and links its files into the job's
     access point, so the messenger finds the pilot's worker_attributes.json, jobReport.json and
     event_status.dump.json (whose output paths are on the HPC, for GlobusIriStager).
 
@@ -177,27 +179,41 @@ class GlobusIriMonitor(PluginBase):
 
     @staticmethod
     def _log_tar_members(tar_path, logger):
-        """Log the members of a report archive (name, type, size)."""
+        """Log the members of an archive (name, type, size)."""
         try:
-            with tarfile.open(tar_path, "r:*") as tar:
-                members = [
-                    f"{m.name}({'file' if m.isfile() else 'dir' if m.isdir() else 'link' if m.issym() or m.islnk() else 'other'},{m.size}B)"
-                    for m in tar.getmembers()
-                ]
+            members = gu.list_tar_members(tar_path)
             logger.debug(f"push reports: {tar_path} ({os.path.getsize(tar_path)}B) members: {members}")
         except (OSError, tarfile.TarError) as e:
             logger.error(f"push reports: cannot list {tar_path}: {type(e).__name__}: {e}")
 
+    def _extract_output_archive(self, download_dir, logger):
+        """The run's output archive (globusiri_outputs.tar.gz, the job's outputs directory), if it
+        was downloaded and left in download_dir: extract the per-job report archives
+        (outputs/<PandaID>_report.tar.gz) from it into download_dir."""
+        archive = os.path.join(download_dir, gu.PUSH_OUTPUT_ARCHIVE)
+        if not os.path.isfile(archive):
+            return
+        logger.debug(f"push reports: found output archive {archive}, extracting the report archives into {download_dir}")
+        self._log_tar_members(archive, logger)
+        try:
+            gu.extract_push_report_archives(archive, download_dir, logger)
+        except (OSError, tarfile.TarError) as e:
+            logger.error(f"push reports: failed to extract {archive} into {download_dir}: {type(e).__name__}: {e}")
+
     def _extract_push_reports(self, workspec, run_id, logger, state=None):
         """Push mode: put each job's pilot files (worker_attributes.json, jobReport.json,
         event_status.dump.json) into its access point, where the messenger reads them after
-        this check. Returns the PandaIDs whose report is missing."""
+        this check. The run's output archive (globusiri_outputs.tar.gz) holds one report archive
+        per job (outputs/<PandaID>_report.tar.gz): each is extracted into <download dir>/<PandaID>/
+        and its files are linked into the job's access point. Returns the PandaIDs whose report is
+        missing."""
         push_jobs = (workspec.workAttributes or {}).get(gu.PUSH_JOBS_ATTR) or {}
         download_dirs = self._download_dirs(workspec, run_id)
         logger.debug(f"push reports: PandaIDs {list(push_jobs)}, looking for <PandaID>{gu.PUSH_REPORT_SUFFIX} in {download_dirs}")
         if state is not None:
             self._log_stageout_step(state, logger)
         for d in download_dirs:
+            self._extract_output_archive(d, logger)
             self._log_dir_listing(d, logger)
         missing = []
         for pid, job_ap in push_jobs.items():
@@ -211,13 +227,18 @@ class GlobusIriMonitor(PluginBase):
                 logger.warning(f"push reports: PandaID={pid}: no report archive, checked {candidates}")
                 missing.append(pid)
                 continue
-            logger.debug(f"push reports: PandaID={pid}: found {tar_path}, extracting into {job_ap}")
+            report_dir = os.path.join(os.path.dirname(tar_path), str(pid))
+            logger.debug(f"push reports: PandaID={pid}: found {tar_path}, extracting into {report_dir}")
             self._log_tar_members(tar_path, logger)
             try:
-                names = gu.extract_report(tar_path, job_ap, logger)
+                names = gu.extract_report(tar_path, report_dir, logger)
+                logger.debug(f"push reports: PandaID={pid}: extracted {names} from {tar_path} into {report_dir}")
+                linked = gu.link_files(report_dir, names, job_ap, logger)
+                logger.debug(f"push reports: PandaID={pid}: linked {linked} from {report_dir} into {job_ap}")
+                if len(linked) != len(names):
+                    raise OSError(f"linked only {linked} of {names} into {job_ap}")
                 with open(marker, "w") as f:
                     f.write(" ".join(names) + "\n")
-                logger.debug(f"push reports: PandaID={pid}: extracted {names} from {tar_path} into {job_ap}")
                 attrs_file = self._attrs_file_name()
                 if attrs_file not in names:
                     logger.warning(f"push reports: PandaID={pid}: {attrs_file} is not among the extracted files {names}")

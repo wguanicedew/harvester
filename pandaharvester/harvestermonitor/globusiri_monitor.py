@@ -1,6 +1,8 @@
+import json
 import os
 import tarfile
 
+from pandaharvester.harvesterconfig import harvester_config
 from pandaharvester.harvestercore import core_utils
 from pandaharvester.harvestercore.plugin_base import PluginBase
 from pandaharvester.harvestercore.work_spec import WorkSpec
@@ -18,6 +20,8 @@ _STATUS_MAP = {
     "cancelled": WorkSpec.ST_cancelled,
 }
 _TERMINAL_STATUSES = (WorkSpec.ST_finished, WorkSpec.ST_failed, WorkSpec.ST_cancelled)
+# pilot error code (GENERALERROR) for a job whose pilot left no final status
+_NO_FINAL_STATUS_ERROR_CODE = 1008
 
 
 # monitor using GlobusIRI
@@ -34,6 +38,19 @@ class GlobusIriMonitor(PluginBase):
     access point, so the messenger finds the pilot's worker_attributes.json, jobReport.json and
     event_status.dump.json (whose output paths are on the HPC, for GlobusIriStager).
 
+    Harvester's core then reads them in the same cycle (SharedFileMessenger): the job gets the
+    pilot's jobStatus (finished/failed) from worker_attributes.json, with subStatus to_transfer,
+    and its outputs from event_status.dump.json; PanDA sees it as transferring while
+    GlobusIriStager stages the outputs out, and gets the final status, with jobReport.json as
+    metadata and the output file report, once the stage-out is done. A job whose pilot left no
+    final jobStatus (no report, or the pilot was killed) would otherwise take the worker's
+    status (finished), so the monitor writes jobStatus failed into its worker_attributes.json.
+
+    Push mode heartbeat: the IRI job state (from GlobusIRI's monitor pass) gives the worker its
+    status, and all the PanDA jobs of the worker take it (running while the IRI job runs);
+    harvester's propagator sends it to PanDA as the jobs' heartbeat. The pilots' files are not
+    downloaded for that.
+
     Queue config parameters: globusiri_work_dir, globusiri_config (as for the submitter).
     The monitor never validates tokens (GlobusIriCredManager does).
     """
@@ -44,6 +61,17 @@ class GlobusIriMonitor(PluginBase):
         self.globusiri_config = kwarg.get("globusiri_config")
         gu.import_globusiri()
         self.g = gu.get_globusiri(self.globusiri_work_dir, self.globusiri_config)
+
+    @staticmethod
+    def _attrs_file_name():
+        return getattr(getattr(harvester_config, "payload_interaction", None), "workerAttributesFile", None) or "worker_attributes.json"
+
+    @staticmethod
+    def _write_json(path, data):
+        tmp = path + ".globusiri.tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
 
     def _download_dirs(self, workspec, run_id):
         """Where the run's downloads may be: the worker's directory (staging.https_stageout.local_dir
@@ -145,7 +173,38 @@ class GlobusIriMonitor(PluginBase):
             except (OSError, tarfile.TarError) as e:
                 logger.error(f"failed to extract {tar_path} into {job_ap}: {e}")
                 missing.append(pid)
+        for pid, job_ap in push_jobs.items():
+            reason = "no pilot report was returned from the HPC" if pid in missing else None
+            self._ensure_final_job_status(pid, job_ap, reason, logger)
         return missing
+
+    def _ensure_final_job_status(self, pid, job_ap, reason, logger):
+        """Make sure the job's worker_attributes.json has a final jobStatus (finished or failed):
+        if the pilot left none, set jobStatus failed with a pilot error, so that harvester does
+        not report the job as finished from the worker's status."""
+        path = os.path.join(job_ap, self._attrs_file_name())
+        attrs = {}
+        if os.path.exists(path):
+            try:
+                with open(path) as f:
+                    attrs = json.load(f)
+            except (OSError, ValueError) as e:
+                logger.warning(f"PandaID={pid}: cannot read {path}: {e}")
+                attrs = {}
+            if not isinstance(attrs, dict):
+                attrs = {}
+        status = attrs.get("jobStatus")
+        if status in ("finished", "failed"):
+            return
+        diag = reason or f"the pilot left no final job status (last jobStatus={status})"
+        attrs.update({"jobStatus": "failed", "pilotErrorCode": _NO_FINAL_STATUS_ERROR_CODE,
+                      "pilotErrorDiag": f"GlobusIRI push mode: {diag}"})
+        try:
+            os.makedirs(job_ap, exist_ok=True)
+            self._write_json(path, attrs)
+            logger.warning(f"PandaID={pid}: {diag}; set jobStatus=failed in {path}")
+        except OSError as e:
+            logger.error(f"PandaID={pid}: failed to write {path}: {e}")
 
     def check_workers(self, workspec_list):
         _, errors = gu.import_globusiri()
